@@ -57,6 +57,7 @@ const menuOpen = ref(false);
 const titles: Record<string, string> = {
   dashboard: 'Dashboard',
   find: 'Find a room',
+  items: 'Find an item',
   timetable: 'Timetable',
   rooms: 'Rooms',
   'room-create': 'New room',
@@ -77,6 +78,7 @@ const items = computed(() =>
   [
     { to: '/', label: 'Dashboard', icon: 'pi pi-home', show: true },
     { to: '/find', label: 'Find a room', icon: 'pi pi-search', show: true },
+    { to: '/items', label: 'Find an item', icon: 'pi pi-box', show: true },
     {
       to: '/timetable',
       label: 'Timetable',

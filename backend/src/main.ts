@@ -45,7 +45,7 @@ async function bootstrap() {
       return callback(new Error(`CORS blocked: ${origin}`));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept-Language'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept-Language', 'X-Device-Token'],
     credentials: true,
     optionsSuccessStatus: 204,
   });

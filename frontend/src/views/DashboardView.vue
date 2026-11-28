@@ -5,7 +5,10 @@
         <h1>Good day, {{ auth.user?.firstName }}</h1>
         <p>Find a room that fits your group, or check a booking you already have.</p>
       </div>
-      <Button label="Find an available room" icon="pi pi-search" @click="router.push('/find')" />
+      <div class="actions">
+        <Button label="Find an available room" icon="pi pi-search" @click="router.push('/find')" />
+        <Button label="Find an item" icon="pi pi-box" severity="secondary" @click="router.push('/items')" />
+      </div>
     </div>
     <div v-if="loading" class="panel">Loading your campus view…</div>
     <template v-else>

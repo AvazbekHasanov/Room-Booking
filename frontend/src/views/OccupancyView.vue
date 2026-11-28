@@ -189,9 +189,13 @@
         </p>
         <p class="muted">
           {{ room.device.name }}
-          · {{ room.device.type === 'LOCAL_CAMERA' ? (room.device.modelName || 'YOLO') : room.device.type }}
+          · {{ deviceKind(room) }}
           · {{ connectionLabel(room) }}
         </p>
+        <p v-if="occupancySourceLabel(room.source, room.device.modelName)" class="muted">
+          {{ occupancySourceLabel(room.source, room.device.modelName) }}
+        </p>
+        <p class="muted">Last person {{ formatWhen(room.lastPersonAt) }}</p>
         <p class="muted">
           Last detection {{ formatWhen(room.lastObservedAt) }}
           <template v-if="room.lastConfidence != null"> · confidence {{ Math.round(room.lastConfidence * 100) }}%</template>
@@ -217,7 +221,7 @@ import InputNumber from 'primevue/inputnumber';
 import InputText from 'primevue/inputtext';
 import Select from 'primevue/select';
 import { api, errorMessage, http } from '../api';
-import { alertTypeLabel, occupancyClassLabel, occupancyStatusLabel, roomName } from '../format';
+import { alertTypeLabel, occupancyClassLabel, occupancySourceLabel, occupancyStatusLabel, roomName } from '../format';
 import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import { useAuthStore } from '../stores/auth';
 
@@ -228,7 +232,9 @@ interface RoomCard {
   displayStatus: string;
   classification: string | null;
   lastObservedAt: string | null;
+  lastPersonAt: string | null;
   lastConfidence: number | null;
+  source: string | null;
   booking: { startHour: string; endHour: string } | null;
   device: {
     name: string;
@@ -423,6 +429,12 @@ async function monitor(roomId: string, enabled: boolean) {
   } catch (error) {
     toast.add({ severity: 'error', summary: errorMessage(error), life: 4000 });
   }
+}
+
+function deviceKind(room: RoomCard) {
+  if (room.device.type === 'LOCAL_CAMERA') return room.device.modelName || 'YOLO';
+  if (room.device.type === 'XIAO_ESP32S3_SENSE') return 'Velxio XIAO ESP32-S3 Sense';
+  return room.device.type;
 }
 
 function connectionLabel(room: RoomCard) {

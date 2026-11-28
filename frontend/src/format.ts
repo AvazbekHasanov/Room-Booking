@@ -52,6 +52,13 @@ export const occupancyStatusLabel: Record<string, string> = {
   CAMERA_OFFLINE: 'Camera offline',
 };
 
+export function occupancySourceLabel(source?: string | null, modelName?: string | null) {
+  if (source === 'MACBOOK_CAMERA') return `MacBook camera · ${modelName || 'YOLO'}`;
+  if (source === 'SIMULATOR') return 'Simulator · synthetic signal';
+  if (source === 'REAL_DEVICE') return 'Device';
+  return '';
+}
+
 export const occupancyClassLabel: Record<string, string> = {
   OCCUPIED_WITH_BOOKING: 'Occupied, booking active',
   OCCUPIED_WITHOUT_BOOKING: 'Occupied, no booking',

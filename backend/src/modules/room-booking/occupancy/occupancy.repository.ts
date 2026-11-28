@@ -94,7 +94,11 @@ export class OccupancyRepository {
                d.last_heartbeat AS "lastHeartbeat",
                d.simulator_enabled AS "simulatorEnabled",
                d.monitoring_enabled AS "monitoringEnabled",
-               d.model_name AS "modelName",
+               COALESCE(d.model_name, 'yolo26n.pt') AS "modelName",
+               COALESCE(d.confidence_threshold, 0.5) AS "confidenceThreshold",
+               COALESCE(d.absence_grace_seconds, 10) AS "absenceGraceSeconds",
+               COALESCE(d.observation_interval_seconds, 30) AS "observationIntervalSeconds",
+               COALESCE(d.detection_interval_seconds, 2) AS "detectionIntervalSeconds",
                d.state
         FROM room_devices d
         WHERE d.room_id = $1 AND d.state = 1
@@ -114,6 +118,68 @@ export class OccupancyRepository {
         RETURNING id, room_id AS "roomId", name, token_prefix AS "tokenPrefix"
       `,
       [input.roomId, input.name, input.tokenHash, input.tokenPrefix],
+    );
+  }
+
+  lockActiveDevice(roomId: string, conn: Conn) {
+    return conn.oneOrNone(
+      `
+        SELECT d.id,
+               d.room_id AS "roomId",
+               d.name,
+               d.device_type AS "deviceType",
+               d.state,
+               d.observation_interval_seconds AS "observationIntervalSeconds"
+        FROM room_devices d
+        WHERE d.room_id = $1 AND d.state = 1
+        FOR UPDATE
+      `,
+      [roomId],
+    );
+  }
+
+  insertSenseDevice(
+    input: { roomId: string; name: string; tokenHash: string; tokenPrefix: string },
+    conn: Conn,
+  ) {
+    return conn.one(
+      `
+        INSERT INTO room_devices (
+          room_id, name, device_type, token_hash, token_prefix
+        ) VALUES (
+          $1, $2, 'XIAO_ESP32S3_SENSE', $3, $4
+        )
+        RETURNING id,
+                  room_id AS "roomId",
+                  name,
+                  device_type AS "deviceType",
+                  observation_interval_seconds AS "observationIntervalSeconds"
+      `,
+      [input.roomId, input.name, input.tokenHash, input.tokenPrefix],
+    );
+  }
+
+  listVelxioRooms() {
+    return this.db.any(
+      `
+        SELECT r.id,
+               r.building,
+               r.room_number AS "roomNumber",
+               r.description,
+               r.room_type AS "roomType",
+               r.booking_type AS "bookingType",
+               r.capacity,
+               d.id AS "deviceId",
+               d.name AS "deviceName",
+               d.device_type AS "deviceType",
+               d.connection_status AS "connectionStatus"
+        FROM rooms r
+        LEFT JOIN room_devices d
+          ON d.room_id = r.id AND d.state = 1
+        WHERE r.state = 1
+          AND (d.id IS NULL OR d.device_type = 'XIAO_ESP32S3_SENSE')
+        ORDER BY r.building NULLS LAST, r.room_number NULLS LAST
+      `,
     );
   }
 
@@ -1037,6 +1103,24 @@ export class OccupancyRepository {
     );
   }
 
+  latestLabels(roomId: string) {
+    return this.db.any(
+      `
+        SELECT DISTINCT ON (label)
+               label,
+               category,
+               confidence,
+               sighting_type AS "sightingType",
+               detected_at AS "detectedAt"
+        FROM room_object_sightings
+        WHERE room_id = $1
+          AND detected_at >= now() - interval '6 hours'
+        ORDER BY label, detected_at DESC
+      `,
+      [roomId],
+    );
+  }
+
   objectActivity() {
     return this.db.any(
       `
@@ -1055,6 +1139,67 @@ export class OccupancyRepository {
         ORDER BY max(s.detected_at) DESC
         LIMIT 40
       `,
+    );
+  }
+
+  itemCatalog() {
+    return this.db.any(
+      `
+        SELECT s.label,
+               count(DISTINCT s.room_id)::int AS places,
+               max(s.detected_at) AS "lastSeen",
+               (array_agg(s.sighting_type ORDER BY s.detected_at DESC))[1] AS "latestType",
+               (array_agg(r.building ORDER BY s.detected_at DESC))[1] AS building,
+               (array_agg(r.room_number ORDER BY s.detected_at DESC))[1] AS "roomNumber"
+        FROM room_object_sightings s
+        JOIN rooms r ON r.id = s.room_id
+        WHERE s.category = 'ITEM'
+          AND s.detected_at >= now() - interval '7 days'
+        GROUP BY s.label
+        ORDER BY max(s.detected_at) DESC
+      `,
+    );
+  }
+
+  itemPlaces(label: string) {
+    return this.db.any(
+      `
+        SELECT r.id AS "roomId",
+               r.building,
+               r.room_number AS "roomNumber",
+               min(s.detected_at) AS "firstSeen",
+               max(s.detected_at) AS "lastSeen",
+               (array_agg(s.sighting_type ORDER BY s.detected_at DESC))[1] AS "latestType",
+               max(s.confidence) AS "maxConfidence"
+        FROM room_object_sightings s
+        JOIN rooms r ON r.id = s.room_id
+        WHERE s.category = 'ITEM'
+          AND s.label = $1
+          AND s.detected_at >= now() - interval '7 days'
+        GROUP BY r.id, r.building, r.room_number
+        ORDER BY max(s.detected_at) DESC
+      `,
+      [label],
+    );
+  }
+
+  itemSightings(label: string) {
+    return this.db.any(
+      `
+        SELECT s.detected_at AS "detectedAt",
+               s.sighting_type AS "sightingType",
+               s.confidence,
+               r.building,
+               r.room_number AS "roomNumber"
+        FROM room_object_sightings s
+        JOIN rooms r ON r.id = s.room_id
+        WHERE s.category = 'ITEM'
+          AND s.label = $1
+          AND s.detected_at >= now() - interval '7 days'
+        ORDER BY s.detected_at DESC
+        LIMIT 12
+      `,
+      [label],
     );
   }
 }

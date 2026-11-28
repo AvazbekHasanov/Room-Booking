@@ -8,7 +8,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
+  Res,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { SkipResponseInterceptor } from '../../../common/decorators/skip-response-interceptor.decorator';
 import { Permissions } from '../auth/permissions.decorator';
 import { Public } from '../auth/public.decorator';
 import {
@@ -24,6 +28,7 @@ import {
   SimulatorActionDto,
   TimelineQueryDto,
   UpdateOccupancySettingsDto,
+  VelxioEventDto,
 } from './occupancy.dto';
 import { OccupancyService } from './occupancy.service';
 
@@ -38,6 +43,30 @@ export class OccupancyController {
     @Body() dto: DeviceEventDto,
   ) {
     return this.occupancyService.ingest(token, dto);
+  }
+
+  @Public()
+  @Get('velxio/rooms')
+  velxioRooms(@Headers('x-device-token') token: string | undefined) {
+    return this.occupancyService.listVelxioRooms(token);
+  }
+
+  @Public()
+  @Post('velxio/events')
+  velxioEvent(
+    @Headers('x-device-token') token: string | undefined,
+    @Body() dto: VelxioEventDto,
+  ) {
+    return this.occupancyService.ingestVelxio(token, dto);
+  }
+
+  @Public()
+  @Post('velxio/camera')
+  velxioCamera(
+    @Headers('x-device-token') token: string | undefined,
+    @Req() request: Request,
+  ) {
+    return this.occupancyService.previewVelxioCamera(token, request);
   }
 
   @Public()
@@ -77,6 +106,23 @@ export class OccupancyController {
   @Get('rooms')
   rooms() {
     return this.occupancyService.rooms();
+  }
+
+  @Permissions('OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE')
+  @Get('rooms/:roomId/live')
+  live(@Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.occupancyService.cameraReport(roomId);
+  }
+
+  @Permissions('OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE')
+  @SkipResponseInterceptor()
+  @Get('rooms/:roomId/frame')
+  frame(
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Query('kind') kind: string | undefined,
+    @Res() res: Response,
+  ) {
+    return this.occupancyService.streamCameraFrame(roomId, kind === 'original' ? 'original' : 'segmented', res);
   }
 
   @Permissions('OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE')
@@ -122,6 +168,11 @@ export class OccupancyController {
   @Get('objects')
   objectActivity() {
     return this.occupancyService.objects();
+  }
+
+  @Get('items')
+  items(@Query('label') label?: string) {
+    return this.occupancyService.itemFinder(label);
   }
 
   @Permissions('OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE')

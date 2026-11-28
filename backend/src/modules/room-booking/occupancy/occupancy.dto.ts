@@ -212,6 +212,17 @@ export class SimulatorActionDto {
   action: 'start' | 'stop' | 'present' | 'absent';
 }
 
+export class VelxioEventDto {
+  @IsUUID()
+  roomId: string;
+
+  @IsIn(['PERSON_DETECTED', 'PERSON_LEFT'])
+  eventType: 'PERSON_DETECTED' | 'PERSON_LEFT';
+
+  @IsDateString()
+  detectedAt: string;
+}
+
 export class UpdateOccupancySettingsDto {
   @IsOptional()
   @Type(() => Number)

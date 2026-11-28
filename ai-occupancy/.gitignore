@@ -1,6 +1,10 @@
 .venv/
 .device-token
 .env
+.env.local
+.env.*.local
+!.env.example
 data/
 *.pt
 __pycache__/
+*.py[cod]

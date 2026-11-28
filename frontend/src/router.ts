@@ -5,6 +5,7 @@ import RegisterView from './views/RegisterView.vue';
 import AppLayout from './layouts/AppLayout.vue';
 import DashboardView from './views/DashboardView.vue';
 import FindView from './views/FindView.vue';
+import ItemsView from './views/ItemsView.vue';
 import TimetableView from './views/TimetableView.vue';
 import RoomsView from './views/RoomsView.vue';
 import RoomFormView from './views/RoomFormView.vue';
@@ -46,6 +47,7 @@ const router = createRouter({
       children: [
         { path: '', name: 'dashboard', component: DashboardView },
         { path: 'find', name: 'find', component: FindView },
+        { path: 'items', name: 'items', component: ItemsView },
         {
           path: 'timetable',
           name: 'timetable',

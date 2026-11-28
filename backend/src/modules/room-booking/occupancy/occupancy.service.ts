@@ -5,12 +5,15 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleDestroy,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, randomBytes } from 'crypto';
-import { mkdirSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join, resolve, sep } from 'path';
+import type { Response } from 'express';
 import { IDatabase } from 'pg-promise';
 import { assessBooking } from '../bookings/booking-lifecycle';
 import { RoomsRepository } from '../rooms/rooms.repository';
@@ -31,12 +34,17 @@ import {
   VisitQueryDto,
   SimulatorActionDto,
   UpdateOccupancySettingsDto,
+  VelxioEventDto,
 } from './occupancy.dto';
 import { OccupancyRepository } from './occupancy.repository';
+import { FrameObjects, FrameOccupancy, VelxioVision } from './velxio-vision';
 
 @Injectable()
-export class OccupancyService {
+export class OccupancyService implements OnModuleDestroy {
   private ticking = false;
+  private readonly vision = new VelxioVision(join(process.cwd(), '..', 'ai-occupancy'));
+  private readonly frameState = new Map<string, { key: string; occupancy: FrameOccupancy; objects: FrameObjects }>();
+  private cameraChain: Promise<void> = Promise.resolve();
 
   constructor(
     @Inject('PG_DB') private readonly db: IDatabase<any>,
@@ -210,6 +218,284 @@ export class OccupancyService {
     }
   }
 
+  async listVelxioRooms(token: string | undefined) {
+    this.assertVelxioToken(token);
+    const rows = await this.occupancyRepository.listVelxioRooms();
+    return rows.map((row) => ({
+      id: row.id as string,
+      roomNumber: (row.roomNumber as string | null) ?? '',
+      building: (row.building as string | null) ?? '',
+      description: (row.description as string | null) ?? null,
+      roomType: row.roomType as string,
+      capacity: Number(row.capacity),
+      bookingType: row.bookingType as string,
+      device: row.deviceId
+        ? {
+            id: row.deviceId as string,
+            name: row.deviceName as string,
+            deviceType: row.deviceType as string,
+            connectionStatus: row.connectionStatus as string,
+          }
+        : null,
+    }));
+  }
+
+  async previewVelxioCamera(token: string | undefined, request: import('express').Request) {
+    this.assertVelxioToken(token);
+    const body = await readIncomingBody(request);
+    const job = this.cameraChain.then(() => this.inspectVelxioCamera(body, request.headers['content-type']));
+    this.cameraChain = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    return job;
+  }
+
+  onModuleDestroy() {
+    this.vision.stop();
+  }
+
+  private async inspectVelxioCamera(body: Buffer, contentType: string | undefined) {
+    const parts = splitMultipart(body, contentType);
+    const directory = join(process.cwd(), 'uploads', 'velxio-camera');
+    mkdirSync(directory, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fields = new Map<string, string>();
+    let framePath: string | null = null;
+    let frameBytes = 0;
+    for (const part of parts) {
+      const name = part.name || 'part';
+      const image = part.filename || part.contentType.startsWith('image/') || part.body[0] === 0xff;
+      if (image && part.body.length) {
+        framePath = join(directory, `${stamp}-${safeFileName(part.filename || `${name}.jpg`)}`);
+        writeFileSync(framePath, part.body);
+        frameBytes = part.body.length;
+        continue;
+      }
+      fields.set(name, part.body.toString('utf8').trim());
+    }
+    const roomId = fields.get('roomId') || '';
+    console.log('--- Velxio camera request ---');
+    console.log(`bytes: ${body.length}  roomId: ${roomId || '(missing)'}  note: ${fields.get('note') || ''}`);
+    if (!framePath) {
+      const rawPath = join(directory, `body-${stamp}.bin`);
+      writeFileSync(rawPath, body);
+      console.log('no image part; raw body saved:', rawPath);
+      console.log('--- end Velxio camera request ---');
+      return { received: true, bytes: body.length, stored: false, reason: 'no image' };
+    }
+    console.log(`saved frame: ${framePath} (${frameBytes} bytes)`);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomId)) {
+      console.log('roomId is missing, so this frame was not scored');
+      console.log('--- end Velxio camera request ---');
+      return { received: true, bytes: body.length, stored: false, reason: 'roomId missing', frame: framePath };
+    }
+    const room = await this.requireRoom(roomId);
+    let device = await this.occupancyRepository.findActiveDevice(room.id);
+    if (!device) {
+      await this.db.tx(async (t) => {
+        const locked = await this.roomsRepository.lockById(room.id, t);
+        if (!locked || locked.state !== 1) throw new NotFoundException('Room not found');
+        await this.ensureSenseDevice(locked, t);
+      });
+      device = await this.occupancyRepository.findActiveDevice(room.id);
+    }
+    if (!device) throw new NotFoundException('This room has no camera');
+    const modelName = String(device.modelName || 'yolo26n.pt');
+    const threshold = Number(device.confidenceThreshold ?? 0.5);
+    const absenceGraceSeconds = Number(device.absenceGraceSeconds ?? 10);
+    const observationIntervalSeconds = Number(device.observationIntervalSeconds ?? 30);
+    const detectionIntervalSeconds = Number(device.detectionIntervalSeconds ?? 2);
+    let detections;
+    let segmentedPath: string | null = null;
+    try {
+      const vision = await this.vision.detect(framePath, threshold, modelName);
+      detections = vision.detections;
+      segmentedPath = vision.markedPath;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'YOLO failed';
+      console.log(`detection failed: ${message}`);
+      writeCameraLatest(room.id, framePath, null);
+      console.log('--- end Velxio camera request ---');
+      return { received: true, bytes: body.length, stored: false, reason: message, frame: framePath };
+    }
+    const people = detections.filter((item) => item.label === 'person');
+    const person = people[0];
+    const now = Date.now() / 1000;
+    const trackers = this.frameTrackers(room.id, absenceGraceSeconds, observationIntervalSeconds, detectionIntervalSeconds);
+    const eventType = trackers.occupancy.update(Boolean(person), now);
+    const objectChanges = trackers.objects.update(detections, now);
+    const detectedAt = new Date();
+    const source = device.deviceType === 'LOCAL_CAMERA' ? 'MACBOOK_CAMERA' : 'REAL_DEVICE';
+    let stored = false;
+    if (eventType) {
+      const result = await this.db.tx(async (t) =>
+        this.applyEvent(
+          {
+            id: device.id,
+            roomId: device.roomId,
+            deviceType: device.deviceType,
+            observationIntervalSeconds,
+          },
+          {
+            eventType,
+            detectedAt: detectedAt.toISOString(),
+            confidence: person ? person.confidence : undefined,
+            source,
+            inferenceMode: 'REAL_AI',
+            modelName,
+            roomId: room.id,
+          },
+          t,
+        ),
+      );
+      stored = result.stored;
+      console.log(
+        `${eventType} confidence=${person ? person.confidence : 'none'} stored=${result.stored} status=${result.event?.occupancyStatus ?? result.reason ?? ''}`,
+      );
+    } else {
+      console.log(`person=${person ? 'yes' : 'no'} confidence=${person ? person.confidence : 'none'} (no new occupancy row this frame)`);
+    }
+    if (objectChanges.length) {
+      await this.occupancyRepository.insertSightings({
+        roomId: room.id,
+        deviceId: device.id,
+        detectedAt,
+        personPresent: Boolean(person),
+        modelName,
+        objects: objectChanges,
+      });
+      console.log('objects ' + objectChanges.map((item) => `${item.label} ${item.sightingType}`).join(', '));
+    }
+    await this.occupancyRepository.reportCamera(
+      device.id,
+      true,
+      null,
+      person ? person.confidence : null,
+    );
+    if (segmentedPath) console.log(`segmented: ${segmentedPath}`);
+    writeCameraLatest(room.id, framePath, segmentedPath);
+    console.log('--- end Velxio camera request ---');
+    return {
+      received: true,
+      bytes: body.length,
+      roomId: room.id,
+      frame: framePath,
+      segmented: segmentedPath,
+      person: Boolean(person),
+      confidence: person ? person.confidence : null,
+      eventType,
+      stored,
+      objects: objectChanges.map((item) => ({ label: item.label, sightingType: item.sightingType })),
+      source,
+      inferenceMode: 'REAL_AI' as const,
+      modelName,
+    };
+  }
+
+  async cameraReport(roomId: string) {
+    await this.requireRoom(roomId);
+    const cards = await this.rooms();
+    const card = cards.find((item) => item.id === roomId) ?? null;
+    const labels = await this.occupancyRepository.latestLabels(roomId);
+    const latest = readCameraLatest(roomId);
+    const frameReady = Boolean(latest && safeCameraFile(latest.frame));
+    const segmentedReady = Boolean(latest?.segmented && safeCameraFile(latest.segmented));
+    const visible = labels
+      .filter((item) => item.sightingType !== 'GONE')
+      .map((item) => ({
+        label: item.label as string,
+        category: item.category as string,
+        confidence: Number(item.confidence),
+      }));
+    const displayStatus = card?.displayStatus ?? 'UNKNOWN';
+    const confidence = card?.lastConfidence == null ? null : Number(card.lastConfidence);
+    const copy = describeCamera({
+      monitored: Boolean(card),
+      displayStatus,
+      confidence,
+      visible,
+      capturedAt: latest?.capturedAt ?? null,
+    });
+    return {
+      monitored: Boolean(card),
+      displayStatus,
+      headline: copy.headline,
+      report: copy.report,
+      capturedAt: latest?.capturedAt ?? null,
+      hasFrame: frameReady,
+      hasSegmented: segmentedReady,
+      confidence,
+      visible,
+    };
+  }
+
+  streamCameraFrame(roomId: string, kind: 'segmented' | 'original', res: Response) {
+    const latest = readCameraLatest(roomId);
+    const stored = kind === 'original' ? latest?.frame : latest?.segmented || latest?.frame;
+    const absolute = stored ? safeCameraFile(stored) : null;
+    if (!absolute) throw new NotFoundException('No camera frame yet');
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    createReadStream(absolute).pipe(res);
+  }
+
+  private frameTrackers(roomId: string, absenceGraceSeconds: number, observationIntervalSeconds: number, detectionIntervalSeconds: number) {
+    const key = `${absenceGraceSeconds}:${observationIntervalSeconds}:${detectionIntervalSeconds}`;
+    const existing = this.frameState.get(roomId);
+    if (existing?.key === key) return existing;
+    const created = {
+      key,
+      occupancy: new FrameOccupancy(absenceGraceSeconds, observationIntervalSeconds, detectionIntervalSeconds),
+      objects: new FrameObjects(absenceGraceSeconds, observationIntervalSeconds),
+    };
+    this.frameState.set(roomId, created);
+    return created;
+  }
+
+  async ingestVelxio(token: string | undefined, dto: VelxioEventDto) {
+    this.assertVelxioToken(token);
+    const detectedAt = new Date(dto.detectedAt);
+    if (Number.isNaN(detectedAt.getTime())) {
+      throw new BadRequestException('Detection time is invalid');
+    }
+    if (detectedAt.getTime() > Date.now() + 5 * 60_000) {
+      throw new BadRequestException('Detection time is too far in the future');
+    }
+    const room = await this.requireRoom(dto.roomId);
+    return this.db.tx(async (t) => {
+      const locked = await this.roomsRepository.lockById(room.id, t);
+      if (!locked || locked.state !== 1) throw new NotFoundException('Room not found');
+      const device = await this.ensureSenseDevice(locked, t);
+      const result = await this.applyEvent(
+        device,
+        {
+          eventType: dto.eventType,
+          detectedAt: dto.detectedAt,
+          source: 'SIMULATOR',
+          inferenceMode: 'SYNTHETIC_SIGNAL',
+          roomId: room.id,
+        },
+        t,
+      );
+      await this.occupancyRepository.touchHeartbeat(device.id, t);
+      const reason = (result as { reason?: string }).reason ?? null;
+      return {
+        accepted: true,
+        stored: result.stored,
+        duplicate: result.duplicate,
+        reason,
+        message: velxioResultMessage(result.stored, result.duplicate, reason),
+        roomId: room.id,
+        eventType: dto.eventType,
+        source: 'SIMULATOR' as const,
+        inferenceMode: 'SYNTHETIC_SIGNAL' as const,
+        occupancyStatus: result.event?.occupancyStatus ?? null,
+        classification: result.event?.classification ?? null,
+      };
+    });
+  }
+
   async heartbeat(token: string | undefined, deviceId: string) {
     if (!token) throw new UnauthorizedException('Device token missing');
     const tokenHash = createHash('sha256').update(token).digest('hex');
@@ -264,7 +550,9 @@ export class OccupancyService {
       inferenceNote:
         device?.deviceType === 'LOCAL_CAMERA'
           ? 'Detections come from YOLO running on this MacBook camera. Frames stay on this computer.'
-          : 'Older simulator rows are synthetic signals. They are not the output of a person-detection model.',
+          : device?.deviceType === 'XIAO_ESP32S3_SENSE'
+            ? 'Presence from the Velxio XIAO ESP32-S3 Sense is a synthetic signal. It is not YOLO inference.'
+            : 'Older simulator rows are synthetic signals. They are not the output of a person-detection model.',
       bookings: bookings.map((booking) => ({
         id: booking.id,
         startHour: booking.startHour,
@@ -399,6 +687,20 @@ export class OccupancyService {
 
   objects() {
     return this.occupancyRepository.objectActivity();
+  }
+
+  async itemFinder(label?: string) {
+    const chosen = (label ?? '').trim().toLowerCase();
+    if (chosen && !/^[a-z][a-z ]{0,39}$/.test(chosen)) {
+      throw new BadRequestException('Choose an item the camera has already recorded');
+    }
+    const catalog = await this.occupancyRepository.itemCatalog();
+    if (!chosen) return { catalog, label: null, places: [], recent: [] };
+    const [places, recent] = await Promise.all([
+      this.occupancyRepository.itemPlaces(chosen),
+      this.occupancyRepository.itemSightings(chosen),
+    ]);
+    return { catalog, label: chosen, places, recent };
   }
 
   alerts(status: string | undefined, limit = 10, offset = 0) {
@@ -883,6 +1185,195 @@ export class OccupancyService {
     if (!room || room.state !== 1) throw new NotFoundException('Room not found');
     return room;
   }
+
+  private assertVelxioToken(token: string | undefined) {
+    const expected = this.config.get<string>('VELXIO_DEVICE_TOKEN')?.trim() ?? '';
+    if (!expected) {
+      throw new ServiceUnavailableException('Velxio integration is not configured');
+    }
+    if (!token?.trim()) {
+      throw new UnauthorizedException('Device token missing');
+    }
+    const actual = createHash('sha256').update(token.trim()).digest();
+    const wanted = createHash('sha256').update(expected).digest();
+    if (!timingSafeEqual(actual, wanted)) {
+      throw new UnauthorizedException('Invalid integration token');
+    }
+  }
+
+  private async ensureSenseDevice(
+    room: { id: string; roomNumber: string | null },
+    conn: any,
+  ) {
+    const existing = await this.occupancyRepository.lockActiveDevice(room.id, conn);
+    if (existing) {
+      if (existing.deviceType !== 'XIAO_ESP32S3_SENSE') {
+        throw new ConflictException('This room is already monitored by another device');
+      }
+      return existing;
+    }
+    const secret = randomBytes(24).toString('hex');
+    return this.occupancyRepository.insertSenseDevice(
+      {
+        roomId: room.id,
+        name: `XIAO ESP32-S3 Sense ${room.roomNumber ?? ''}`.trim(),
+        tokenHash: createHash('sha256').update(secret).digest('hex'),
+        tokenPrefix: secret.slice(0, 8),
+      },
+      conn,
+    );
+  }
+}
+
+function cameraRoot() {
+  return resolve(process.cwd(), 'uploads', 'velxio-camera');
+}
+
+function writeCameraLatest(roomId: string, frame: string, segmented: string | null) {
+  const directory = join(cameraRoot(), 'latest');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `${roomId}.json`),
+    JSON.stringify({ frame, segmented, capturedAt: new Date().toISOString() }),
+  );
+}
+
+function readCameraLatest(roomId: string) {
+  const file = join(cameraRoot(), 'latest', `${roomId}.json`);
+  if (!existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+      frame?: string;
+      segmented?: string | null;
+      capturedAt?: string;
+    };
+    if (!parsed.frame || !parsed.capturedAt) return null;
+    return { frame: parsed.frame, segmented: parsed.segmented ?? null, capturedAt: parsed.capturedAt };
+  } catch {
+    return null;
+  }
+}
+
+function safeCameraFile(stored: string) {
+  const root = cameraRoot();
+  const target = resolve(stored);
+  if (target !== root && !target.startsWith(root + sep)) return null;
+  if (!existsSync(target)) return null;
+  return target;
+}
+
+function describeCamera(input: {
+  monitored: boolean;
+  displayStatus: string;
+  confidence: number | null;
+  visible: { label: string }[];
+  capturedAt: string | null;
+}) {
+  if (!input.monitored) {
+    return {
+      headline: 'No camera is assigned',
+      report: 'This room has no camera, so there is no live picture or detection.',
+    };
+  }
+  const names = input.visible.map((item) => item.label);
+  const things = names.length
+    ? `Also in view: ${names.join(', ')}.`
+    : 'No other object is marked in the latest frame.';
+  if (input.displayStatus === 'CAMERA_OFFLINE' || input.displayStatus === 'DEVICE_OFFLINE') {
+    return {
+      headline: 'The camera is offline',
+      report: 'Frames have stopped. The picture below is the last one received. A missing frame does not mean the room is empty.',
+    };
+  }
+  if (!input.capturedAt) {
+    return {
+      headline: 'Waiting for the first frame',
+      report: 'The camera is assigned, and no picture has arrived yet.',
+    };
+  }
+  if (input.displayStatus === 'OCCUPIED') {
+    const confidence = input.confidence == null ? '' : ` The person detection is ${Math.round(input.confidence * 100)}%.`;
+    return {
+      headline: 'A person is in the room',
+      report: `The latest frame shows a person.${confidence} ${things} People are not identified.`,
+    };
+  }
+  if (input.displayStatus === 'VACANT') {
+    return {
+      headline: 'No person is in view',
+      report: `The latest frame shows no person. ${things}`,
+    };
+  }
+  return {
+    headline: 'The camera reading is unknown',
+    report: `The latest picture is not enough to call the room occupied or empty. ${things}`,
+  };
+}
+
+function splitMultipart(body: Buffer, contentType: string | undefined) {
+  const match = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType ?? '');
+  const boundary = match?.[1] ?? match?.[2];
+  if (!boundary) return [];
+  const delimiter = Buffer.from(`--${boundary}`);
+  const parts: { name: string; filename: string; contentType: string; body: Buffer }[] = [];
+  let start = body.indexOf(delimiter);
+  while (start !== -1) {
+    let partStart = start + delimiter.length;
+    if (body[partStart] === 45 && body[partStart + 1] === 45) break;
+    if (body[partStart] === 13 && body[partStart + 1] === 10) partStart += 2;
+    else if (body[partStart] === 10) partStart += 1;
+    const next = body.indexOf(delimiter, partStart);
+    if (next === -1) break;
+    let partEnd = next;
+    if (body[partEnd - 2] === 13 && body[partEnd - 1] === 10) partEnd -= 2;
+    else if (body[partEnd - 1] === 10) partEnd -= 1;
+    const raw = body.subarray(partStart, partEnd);
+    const headerEnd = raw.indexOf('\r\n\r\n');
+    const headerText = headerEnd === -1 ? raw.toString('utf8') : raw.subarray(0, headerEnd).toString('utf8');
+    const disposition = /content-disposition:\s*([^\r\n]+)/i.exec(headerText)?.[1] ?? '';
+    const name = /name="([^"]*)"/.exec(disposition)?.[1] ?? '';
+    const filename = /filename="([^"]*)"/.exec(disposition)?.[1] ?? '';
+    const partType = /content-type:\s*([^\r\n]+)/i.exec(headerText)?.[1]?.trim() ?? '';
+    parts.push({
+      name,
+      filename,
+      contentType: partType,
+      body: headerEnd === -1 ? Buffer.alloc(0) : raw.subarray(headerEnd + 4),
+    });
+    start = next;
+  }
+  return parts;
+}
+
+function safeFileName(name: string) {
+  const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  return cleaned || 'frame.jpg';
+}
+
+function readIncomingBody(request: import('express').Request) {
+  if (request.readableEnded) {
+    if (Buffer.isBuffer(request.body)) return Promise.resolve(request.body);
+    if (typeof request.body === 'string') return Promise.resolve(Buffer.from(request.body));
+    if (request.body && typeof request.body === 'object' && Object.keys(request.body).length) {
+      return Promise.resolve(Buffer.from(JSON.stringify(request.body)));
+    }
+    return Promise.resolve(Buffer.alloc(0));
+  }
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks)));
+    request.on('error', reject);
+  });
+}
+
+function velxioResultMessage(stored: boolean, duplicate: boolean, reason: string | null) {
+  if (duplicate) return 'Occupancy event already recorded';
+  if (stored) return 'Occupancy event accepted';
+  if (reason === 'unchanged') return 'Occupancy state unchanged';
+  return 'Occupancy event accepted';
 }
 
 function asObservation(event: {

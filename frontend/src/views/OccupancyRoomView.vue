@@ -52,7 +52,7 @@
         <Column header="Booking context"><template #body="{ data }">{{ occupancyClassLabel[data.bookingContext] || data.bookingContext }}</template></Column>
         <Column header="Reading"><template #body="{ data }">{{ occupancyClassLabel[data.classification] || data.classification }}</template></Column>
         <Column header="Confidence"><template #body="{ data }">{{ data.confidence == null ? '—' : `${Math.round(Number(data.confidence) * 100)}%` }}</template></Column>
-        <Column header="Source"><template #body="{ data }">{{ sourceLabel(data) }}</template></Column>
+        <Column header="Source"><template #body="{ data }">{{ occupancySourceLabel(data.source, data.modelName) }}</template></Column>
         <template #empty>No observations for this date.</template>
       </DataTable>
     </div>
@@ -67,7 +67,7 @@ import Column from 'primevue/column';
 import DataTable, { type DataTablePageEvent } from 'primevue/datatable';
 import DatePicker from 'primevue/datepicker';
 import { api, http } from '../api';
-import { addDays, occupancyClassLabel, occupancyStatusLabel, parseIsoDate, toIsoDate } from '../format';
+import { addDays, occupancyClassLabel, occupancySourceLabel, occupancyStatusLabel, parseIsoDate, toIsoDate } from '../format';
 import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 
 interface Slice {
@@ -156,9 +156,4 @@ function formatWhen(value: string) {
   return new Date(value).toLocaleString();
 }
 
-function sourceLabel(row: { source: string; modelName?: string | null; inferenceMode?: string }) {
-  if (row.source === 'MACBOOK_CAMERA') return `MacBook camera · ${row.modelName || 'YOLO'}`;
-  if (row.source === 'SIMULATOR') return 'Simulator signal';
-  return 'Device';
-}
 </script>
