@@ -7,12 +7,30 @@
       </div>
     </div>
     <div class="filters">
-      <InputText v-model="search" class="grow" placeholder="Name or email" @keyup.enter="load" />
+      <InputText v-model="search" class="grow" placeholder="Name or email" @keyup.enter="reload" />
       <Select v-model="state" :options="states" optionLabel="label" optionValue="value" placeholder="State" showClear />
-      <Button label="Search" @click="load" />
+      <Button label="Search" @click="reload" />
     </div>
     <div class="panel">
-      <DataTable :value="users" dataKey="id" stripedRows :loading="loading">
+      <DataTable
+        :value="users"
+        dataKey="id"
+        lazy
+        paginator
+        stripedRows
+        :rows="pageSize"
+        :first="offset"
+        :totalRecords="total"
+        :loading="loading"
+        alwaysShowPaginator
+        :rowsPerPageOptions="pageSizeOptions"
+        :paginatorTemplate="paginatorTemplate"
+        :currentPageReportTemplate="pageReportTemplate"
+        @page="onPage"
+      >
+        <Column header="No." style="width: 4.5rem">
+          <template #body="{ index }">{{ offset + index + 1 }}</template>
+        </Column>
         <Column header="Name">
           <template #body="{ data }">{{ personName(data) }}</template>
         </Column>
@@ -49,10 +67,11 @@ import { useRouter } from 'vue-router';
 import { useToast } from 'primevue/usetoast';
 import Button from 'primevue/button';
 import Column from 'primevue/column';
-import DataTable from 'primevue/datatable';
+import DataTable, { type DataTablePageEvent } from 'primevue/datatable';
 import InputText from 'primevue/inputtext';
 import Select from 'primevue/select';
 import { api, errorMessage, http } from '../api';
+import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import { personName } from '../format';
 
 interface UserRow {
@@ -71,6 +90,9 @@ const users = ref<UserRow[]>([]);
 const search = ref('');
 const state = ref<number | null>(null);
 const loading = ref(false);
+const pageSize = ref(10);
+const offset = ref(0);
+const total = ref(0);
 const states = [
   { label: 'Active', value: 1 },
   { label: 'Inactive', value: 0 },
@@ -78,13 +100,25 @@ const states = [
 
 onMounted(load);
 
+function reload() {
+  offset.value = 0;
+  load();
+}
+
+function onPage(event: DataTablePageEvent) {
+  pageSize.value = event.rows;
+  offset.value = event.first;
+  load();
+}
+
 async function load() {
   loading.value = true;
-  const params: Record<string, string | number> = { limit: 100 };
+  const params: Record<string, string | number> = { limit: pageSize.value, offset: offset.value };
   if (search.value.trim()) params.search = search.value.trim();
   if (state.value === 0 || state.value === 1) params.state = state.value;
-  const data = await api<{ items: UserRow[] }>(http.get('/users', { params }));
+  const data = await api<{ items: UserRow[]; total: number }>(http.get('/users', { params }));
   users.value = data.items;
+  total.value = data.total;
   loading.value = false;
 }
 

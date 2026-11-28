@@ -24,12 +24,19 @@
         lazy
         paginator
         stripedRows
-        :rows="20"
+        :rows="pageSize"
         :first="offset"
         :totalRecords="total"
         :loading="loading"
+        alwaysShowPaginator
+        :rowsPerPageOptions="pageSizeOptions"
+        :paginatorTemplate="paginatorTemplate"
+        :currentPageReportTemplate="pageReportTemplate"
         @page="onPage"
       >
+        <Column header="No." style="width: 4.5rem">
+          <template #body="{ index }">{{ offset + index + 1 }}</template>
+        </Column>
         <Column header="Date">
           <template #body="{ data }">{{ data.date }}</template>
         </Column>
@@ -68,6 +75,7 @@ import Select from 'primevue/select';
 import SelectButton from 'primevue/selectbutton';
 import StatusTag from '../components/StatusTag.vue';
 import { api, http } from '../api';
+import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import { personName, roomName, statusOptions, toIsoDate } from '../format';
 import { useAuthStore } from '../stores/auth';
 
@@ -99,6 +107,7 @@ const dateFrom = ref<Date | null>(null);
 const dateTo = ref<Date | null>(null);
 const items = ref<BookingRow[]>([]);
 const total = ref(0);
+const pageSize = ref(10);
 const offset = ref(0);
 const loading = ref(false);
 
@@ -110,13 +119,14 @@ function reload() {
 }
 
 function onPage(event: DataTablePageEvent) {
+  pageSize.value = event.rows;
   offset.value = event.first;
   load();
 }
 
 async function load() {
   loading.value = true;
-  const params: Record<string, string | number> = { limit: 20, offset: offset.value };
+  const params: Record<string, string | number> = { limit: pageSize.value, offset: offset.value };
   if (status.value) params.status = status.value;
   if (search.value.trim()) params.search = search.value.trim();
   if (dateFrom.value) params.dateFrom = toIsoDate(dateFrom.value);

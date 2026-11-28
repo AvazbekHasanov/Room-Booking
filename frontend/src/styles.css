@@ -198,10 +198,30 @@ a { color: inherit; }
   align-items: stretch;
 }
 .room-label {
+  display: grid;
+  grid-template-columns: 2rem 1fr;
+  column-gap: 8px;
+  align-content: start;
   background: white;
   border: 1px solid #e1e7ee;
   border-radius: 12px;
   padding: 12px;
+}
+.row-no {
+  grid-row: 1 / span 4;
+  color: #6b7c8d;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.room-label > :not(.row-no) { grid-column: 2; }
+.list-pager {
+  margin-top: 12px;
+  background: white;
+  border: 1px solid #e1e7ee;
+  border-radius: 12px;
+}
+.p-datatable-paginator-bottom {
+  border-top: 1px solid #e1e7ee;
 }
 .room-label strong { display: block; }
 .room-label span, .room-label em {

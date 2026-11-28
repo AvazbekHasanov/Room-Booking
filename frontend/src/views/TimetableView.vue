@@ -13,11 +13,11 @@
       </div>
     </div>
     <div class="filters">
-      <InputText v-model="search" class="grow" placeholder="Search building, number, or description" @keyup.enter="load" />
+      <InputText v-model="search" class="grow" placeholder="Search building, number, or description" @keyup.enter="reload" />
       <Select v-model="building" :options="buildings" placeholder="Building" showClear />
       <Select v-model="roomType" :options="roomTypeOptions" optionLabel="label" optionValue="value" placeholder="Room type" showClear />
       <Select v-model="bookingType" :options="bookingTypeOptions" optionLabel="label" optionValue="value" placeholder="Booking type" showClear />
-      <Button label="Apply" @click="load" />
+      <Button label="Apply" @click="reload" />
     </div>
     <div class="legend">
       <span><i class="swatch approved"></i>Approved</span>
@@ -26,8 +26,9 @@
     <div v-if="loading" class="panel">Loading timetable…</div>
     <div v-else-if="!rooms.length" class="panel empty">No rooms match these filters.</div>
     <div v-else class="timetable">
-      <article v-for="room in rooms" :key="room.id" class="room-row">
+      <article v-for="(room, index) in rooms" :key="room.id" class="room-row">
         <div class="room-label">
+          <span class="row-no">{{ offset + index + 1 }}</span>
           <strong>{{ roomName(room) }}</strong>
           <span>{{ roomTypeLabel[room.roomType] }}</span>
           <em>{{ bookingTypeLabel[room.bookingType] }}</em>
@@ -79,6 +80,17 @@
         </div>
       </article>
     </div>
+    <Paginator
+      class="list-pager"
+      :rows="pageSize"
+      :totalRecords="total"
+      :first="offset"
+      :rowsPerPageOptions="pageSizeOptions"
+      :template="paginatorTemplate"
+      :currentPageReportTemplate="pageReportTemplate"
+      alwaysShow
+      @page="onPage"
+    />
     <BookingDialog
       :visible="dialogOpen"
       :room="selectedRoom"
@@ -111,10 +123,12 @@ import Button from 'primevue/button';
 import DatePicker from 'primevue/datepicker';
 import Dialog from 'primevue/dialog';
 import InputText from 'primevue/inputtext';
+import Paginator, { type PageState } from 'primevue/paginator';
 import Select from 'primevue/select';
 import BookingDialog from '../components/BookingDialog.vue';
 import StatusTag from '../components/StatusTag.vue';
 import { api, http } from '../api';
+import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import {
   addDays,
   bookingTypeLabel,
@@ -163,6 +177,9 @@ const bookingType = ref<string | null>(null);
 const buildings = ref<string[]>([]);
 const rooms = ref<TimetableRoom[]>([]);
 const loading = ref(true);
+const pageSize = ref(10);
+const offset = ref(0);
+const total = ref(0);
 const dialogOpen = ref(false);
 const detailOpen = ref(false);
 const selectedRoom = ref<TimetableRoom | null>(null);
@@ -175,6 +192,7 @@ watch(dateValue, (value) => {
   const next = toIsoDate(value);
   if (next !== date.value) {
     date.value = next;
+    offset.value = 0;
     load();
   }
 });
@@ -185,27 +203,52 @@ onMounted(async () => {
   await load();
 });
 
+function reload() {
+  offset.value = 0;
+  load();
+}
+
+function onPage(event: PageState) {
+  pageSize.value = event.rows;
+  offset.value = event.first;
+  load();
+}
+
 async function load() {
   loading.value = true;
-  const params: Record<string, string> = { date: date.value };
+  const params: Record<string, string | number> = {
+    date: date.value,
+    limit: pageSize.value,
+    offset: offset.value,
+  };
   if (search.value.trim()) params.search = search.value.trim();
   if (building.value) params.building = building.value;
   if (roomType.value) params.roomType = roomType.value;
   if (bookingType.value) params.bookingType = bookingType.value;
-  const data = await api<{ rooms: TimetableRoom[] }>(http.get('/rooms/timetable', { params }));
+  const data = await api<{ rooms: TimetableRoom[]; total: number }>(
+    http.get('/rooms/timetable', { params }),
+  );
+  if (offset.value > 0 && data.rooms.length === 0 && data.total > 0) {
+    offset.value = Math.floor((data.total - 1) / pageSize.value) * pageSize.value;
+    loading.value = false;
+    return load();
+  }
   rooms.value = data.rooms;
+  total.value = data.total;
   loading.value = false;
 }
 
 function shift(days: number) {
   date.value = addDays(date.value, days);
   dateValue.value = parseIsoDate(date.value);
+  offset.value = 0;
   load();
 }
 
 function goToday() {
   date.value = toIsoDate(new Date());
   dateValue.value = new Date();
+  offset.value = 0;
   load();
 }
 

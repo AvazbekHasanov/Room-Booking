@@ -239,7 +239,9 @@ async function loadOccupied() {
   loadingSlots.value = true;
   try {
     const data = await api<{ rooms: Array<{ id: string; bookings: OccupiedSlot[] }> }>(
-      http.get('/rooms/timetable', { params: { date } }),
+      http.get('/rooms/timetable', {
+        params: { date, roomId: props.room.id, limit: 1 },
+      }),
     );
     if (requestId !== slotRequest) return;
     const room = data.rooms.find((item) => item.id === props.room?.id);

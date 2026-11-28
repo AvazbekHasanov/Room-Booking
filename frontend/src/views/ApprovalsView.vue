@@ -7,7 +7,25 @@
       </div>
     </div>
     <div class="panel">
-      <DataTable :value="items" dataKey="id" stripedRows :loading="loading">
+      <DataTable
+        :value="items"
+        dataKey="id"
+        lazy
+        paginator
+        stripedRows
+        :rows="pageSize"
+        :first="offset"
+        :totalRecords="total"
+        :loading="loading"
+        alwaysShowPaginator
+        :rowsPerPageOptions="pageSizeOptions"
+        :paginatorTemplate="paginatorTemplate"
+        :currentPageReportTemplate="pageReportTemplate"
+        @page="onPage"
+      >
+        <Column header="No." style="width: 4.5rem">
+          <template #body="{ index }">{{ offset + index + 1 }}</template>
+        </Column>
         <Column field="date" header="Date" />
         <Column header="Time">
           <template #body="{ data }">{{ data.startHour }}–{{ data.endHour }}</template>
@@ -37,8 +55,9 @@ import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import Button from 'primevue/button';
 import Column from 'primevue/column';
-import DataTable from 'primevue/datatable';
+import DataTable, { type DataTablePageEvent } from 'primevue/datatable';
 import { api, http } from '../api';
+import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import { personName, roomName } from '../format';
 
 interface Row {
@@ -54,13 +73,27 @@ interface Row {
 const router = useRouter();
 const items = ref<Row[]>([]);
 const loading = ref(false);
+const pageSize = ref(10);
+const offset = ref(0);
+const total = ref(0);
 
-onMounted(async () => {
+onMounted(load);
+
+function onPage(event: DataTablePageEvent) {
+  pageSize.value = event.rows;
+  offset.value = event.first;
+  load();
+}
+
+async function load() {
   loading.value = true;
-  const data = await api<{ items: Row[] }>(
-    http.get('/bookings', { params: { status: 'UNDER_REVIEW', limit: 100 } }),
+  const data = await api<{ items: Row[]; total: number }>(
+    http.get('/bookings', {
+      params: { status: 'UNDER_REVIEW', limit: pageSize.value, offset: offset.value },
+    }),
   );
   items.value = data.items;
+  total.value = data.total;
   loading.value = false;
-});
+}
 </script>

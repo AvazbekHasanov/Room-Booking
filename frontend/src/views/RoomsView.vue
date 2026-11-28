@@ -8,14 +8,32 @@
       <Button v-if="auth.can('ROOM_CREATE')" label="New room" icon="pi pi-plus" @click="router.push('/rooms/new')" />
     </div>
     <div class="filters">
-      <InputText v-model="search" class="grow" placeholder="Search" @keyup.enter="load" />
+      <InputText v-model="search" class="grow" placeholder="Search" @keyup.enter="reload" />
       <Select v-model="building" :options="buildings" placeholder="Building" showClear />
       <Select v-model="roomType" :options="roomTypeOptions" optionLabel="label" optionValue="value" placeholder="Room type" showClear />
       <Select v-model="bookingType" :options="bookingTypeOptions" optionLabel="label" optionValue="value" placeholder="Booking type" showClear />
-      <Button label="Search" @click="load" />
+      <Button label="Search" @click="reload" />
     </div>
     <div class="panel">
-      <DataTable :value="rooms" dataKey="id" stripedRows :loading="loading">
+      <DataTable
+        :value="rooms"
+        dataKey="id"
+        lazy
+        paginator
+        stripedRows
+        :rows="pageSize"
+        :first="offset"
+        :totalRecords="total"
+        :loading="loading"
+        alwaysShowPaginator
+        :rowsPerPageOptions="pageSizeOptions"
+        :paginatorTemplate="paginatorTemplate"
+        :currentPageReportTemplate="pageReportTemplate"
+        @page="onPage"
+      >
+        <Column header="No." style="width: 4.5rem">
+          <template #body="{ index }">{{ offset + index + 1 }}</template>
+        </Column>
         <Column header="Room">
           <template #body="{ data }">{{ roomName(data) }}</template>
         </Column>
@@ -59,10 +77,11 @@ import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import Button from 'primevue/button';
 import Column from 'primevue/column';
-import DataTable from 'primevue/datatable';
+import DataTable, { type DataTablePageEvent } from 'primevue/datatable';
 import InputText from 'primevue/inputtext';
 import Select from 'primevue/select';
 import { api, errorMessage, http } from '../api';
+import { pageReportTemplate, pageSizeOptions, paginatorTemplate } from '../pagination';
 import {
   approvalLabel,
   bookingTypeLabel,
@@ -94,6 +113,9 @@ const building = ref<string | null>(null);
 const roomType = ref<string | null>(null);
 const bookingType = ref<string | null>(null);
 const loading = ref(false);
+const pageSize = ref(10);
+const offset = ref(0);
+const total = ref(0);
 
 onMounted(async () => {
   const meta = await api<{ buildings: string[] }>(http.get('/rooms/meta'));
@@ -101,15 +123,36 @@ onMounted(async () => {
   await load();
 });
 
+function reload() {
+  offset.value = 0;
+  load();
+}
+
+function onPage(event: DataTablePageEvent) {
+  pageSize.value = event.rows;
+  offset.value = event.first;
+  load();
+}
+
 async function load() {
   loading.value = true;
-  const params: Record<string, string | number | boolean> = { limit: 200, includeInactive: true };
+  const params: Record<string, string | number | boolean> = {
+    limit: pageSize.value,
+    offset: offset.value,
+    includeInactive: true,
+  };
   if (search.value.trim()) params.search = search.value.trim();
   if (building.value) params.building = building.value;
   if (roomType.value) params.roomType = roomType.value;
   if (bookingType.value) params.bookingType = bookingType.value;
-  const data = await api<{ items: Room[] }>(http.get('/rooms', { params }));
+  const data = await api<{ items: Room[]; total: number }>(http.get('/rooms', { params }));
+  if (offset.value > 0 && data.items.length === 0 && data.total > 0) {
+    offset.value = Math.floor((data.total - 1) / pageSize.value) * pageSize.value;
+    loading.value = false;
+    return load();
+  }
   rooms.value = data.items;
+  total.value = data.total;
   loading.value = false;
 }
 
