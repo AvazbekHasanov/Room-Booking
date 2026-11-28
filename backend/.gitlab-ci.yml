@@ -1,0 +1,108 @@
+image: node:22
+
+stages:
+  - install
+  - check
+  - build
+  - deploy
+
+cache:
+  key: ${CI_COMMIT_REF_SLUG}
+  paths:
+    - node_modules/
+
+# ==========================
+# INSTALL
+# ==========================
+install:
+  stage: install
+  tags:
+    - my-uwed-uz
+  variables:
+    GITLAB_RUNNER_SKIP_SHELL_PROFILE: "true"
+  script:
+    - npm ci --legacy-peer-deps
+  only:
+    - merge_requests
+    - main
+
+# ==========================
+# CHECK
+# ==========================
+#typecheck:
+#  stage: check
+#  tags:
+#    - my-uwed-uz
+#  script:
+#    - npm run typecheck
+#  only:
+#    - merge_requests
+ #   - main
+
+# ==========================
+# BUILD
+# ==========================
+build:
+  stage: build
+  tags:
+    - my-uwed-uz
+  script:
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+      - package.json
+      - package-lock.json
+  only:
+    - main
+
+# ==========================
+# DEPLOY (MANUAL)
+# ==========================
+deploy:
+  stage: deploy
+  tags:
+    - my-uwed-uz
+  when: manual
+  only:
+    - main
+  image: node:22
+  script:
+    - echo "Starting backend deploy..."
+
+    # Ensure backend directory exists
+    - sudo mkdir -p /var/www/myuwed/backend
+
+    # Copy compiled dist files
+    - sudo cp -r dist/* /var/www/myuwed/backend/
+
+    # Copy package files
+    - sudo cp package.json /var/www/myuwed/backend/
+    - sudo cp package-lock.json /var/www/myuwed/backend/
+
+    # Generate .env file from APPLICATION_PROD_PROPERTIES
+    - sudo bash -c "cat '$APPLICATION_PROD_PROPERTIES' > /var/www/myuwed/backend/.env"
+    
+    # Remove any ACLs that might override permissions
+    - sudo setfacl -b /var/www/myuwed/backend/.env 2>/dev/null || true
+    
+    # Set proper permissions
+    - sudo chmod 644 /var/www/myuwed/backend/.env
+
+    # Set proper permissions
+    - sudo chown -R www-data:www-data /var/www/myuwed/backend
+    - sudo chmod -R 755 /var/www/myuwed/backend
+    - sudo setfacl -b /var/www/myuwed/backend/.env
+    - sudo chmod 644 /var/www/myuwed/backend/.env
+
+    # Install production dependencies in the deployment directory
+    - cd /var/www/myuwed/backend
+    - sudo PUPPETEER_SKIP_DOWNLOAD=true npm ci --legacy-peer-deps
+
+    # Restart the backend service
+    - sudo systemctl restart www-my-uwed-uz
+
+    # Check service status
+    - sudo systemctl status www-my-uwed-uz --no-pager
+
+    - echo "Backend deployed successfully!"
