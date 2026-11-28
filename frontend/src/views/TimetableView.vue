@@ -22,7 +22,11 @@
     <div class="legend">
       <span><i class="swatch approved"></i>Approved</span>
       <span><i class="swatch pending"></i>Under review</span>
+      <span><i class="swatch noshow"></i>Possible no-show</span>
+      <span><i class="swatch early"></i>May have finished early</span>
+      <span><i class="swatch released"></i>Released early</span>
     </div>
+    <p v-if="!autoRelease" class="muted">A possible no-show stays reserved until an administrator turns on automatic release or finishes the booking.</p>
     <div v-if="loading" class="panel">Loading timetable…</div>
     <div v-else-if="!rooms.length" class="panel empty">No rooms match these filters.</div>
     <div v-else class="timetable">
@@ -32,8 +36,8 @@
           <strong>{{ roomName(room) }}</strong>
           <span>{{ roomTypeLabel[room.roomType] }}</span>
           <em>{{ bookingTypeLabel[room.bookingType] }}</em>
+          <span>{{ room.capacity }} seats</span>
           <Button
-            v-if="!(room.bookingType === 'FULLY' && room.bookings.length)"
             label="Request this room"
             size="small"
             @click="openCreate(room, '09:00', '10:00')"
@@ -43,38 +47,19 @@
           <div class="hours">
             <span v-for="hour in hours" :key="hour">{{ hour }}</span>
           </div>
-          <div v-if="room.bookingType === 'FULLY'" class="track">
+          <div class="track" :style="{ height: trackHeight(room) }" @click="onTrackClick($event, room)">
             <button
-              v-if="!room.bookings.length"
-              type="button"
-              class="full-day open"
-              @click="openCreate(room, '09:00', '10:00')"
-            >
-              Available for the day
-              <small>One booking reserves the date</small>
-            </button>
-            <button
-              v-else
-              type="button"
-              class="full-day reserved"
-              @click="openBooking(room.bookings[0])"
-            >
-              Reserved {{ room.bookings[0].startHour }}–{{ room.bookings[0].endHour }}
-              <small>{{ caption(room.bookings[0]) }}</small>
-            </button>
-          </div>
-          <div v-else class="track" @click="onTrackClick($event, room)">
-            <button
-              v-for="booking in room.bookings"
-              :key="booking.id"
+              v-for="item in placedBookings(room)"
+              :key="item.booking.id"
               type="button"
               class="block"
-              :class="booking.status"
-              :style="blockStyle(booking)"
-              @click.stop="openBooking(booking)"
+              :class="[item.booking.status, blockTone(item.booking)]"
+              :title="blockTitle(item.booking)"
+              :style="blockStyle(item.booking, item.lane)"
+              @click.stop="openBooking(item.booking)"
             >
-              {{ booking.startHour }}–{{ booking.endHour }}
-              <small>{{ caption(booking) }}</small>
+              {{ item.booking.startHour }}–{{ item.booking.endHour }}
+              <small>{{ caption(item.booking) }}</small>
             </button>
           </div>
         </div>
@@ -106,6 +91,9 @@
         <p style="margin: 0">
           {{ selectedBooking.startHour }}–{{ selectedBooking.endHour }}
         </p>
+        <p v-if="selectedBooking.participantsCount" style="margin: 0">
+          {{ selectedBooking.participantsCount }} people
+        </p>
         <p v-if="selectedBooking.description" style="margin: 0">{{ selectedBooking.description }}</p>
         <p v-if="selectedBooking.user" class="muted" style="margin: 0">
           {{ personName(selectedBooking.user) }}
@@ -135,6 +123,7 @@ import {
   bookingTypeOptions,
   formatLongDate,
   formatMinutes,
+  occupiedAt,
   parseIsoDate,
   personName,
   roomName,
@@ -151,6 +140,9 @@ interface SlotBooking {
   status: string;
   own: boolean;
   description: string | null;
+  participantsCount: number | null;
+  occupancyLifecycle?: string | null;
+  released?: boolean;
   user: { firstName: string; lastName: string } | null;
 }
 
@@ -161,7 +153,7 @@ interface TimetableRoom {
   roomType: string;
   bookingType: string;
   bookingApproval: string | null;
-  reservedForDate: boolean;
+  capacity: number;
   bookings: SlotBooking[];
 }
 
@@ -176,6 +168,7 @@ const roomType = ref<string | null>(null);
 const bookingType = ref<string | null>(null);
 const buildings = ref<string[]>([]);
 const rooms = ref<TimetableRoom[]>([]);
+const autoRelease = ref(false);
 const loading = ref(true);
 const pageSize = ref(10);
 const offset = ref(0);
@@ -225,7 +218,7 @@ async function load() {
   if (building.value) params.building = building.value;
   if (roomType.value) params.roomType = roomType.value;
   if (bookingType.value) params.bookingType = bookingType.value;
-  const data = await api<{ rooms: TimetableRoom[]; total: number }>(
+  const data = await api<{ rooms: TimetableRoom[]; total: number; autoNoShowReleaseEnabled?: boolean }>(
     http.get('/rooms/timetable', { params }),
   );
   if (offset.value > 0 && data.rooms.length === 0 && data.total > 0) {
@@ -233,6 +226,7 @@ async function load() {
     loading.value = false;
     return load();
   }
+  autoRelease.value = Boolean(data.autoNoShowReleaseEnabled);
   rooms.value = data.rooms;
   total.value = data.total;
   loading.value = false;
@@ -253,17 +247,70 @@ function goToday() {
 }
 
 function caption(booking: SlotBooking) {
-  if (booking.user) return personName(booking.user);
-  return statusLabel[booking.status] || booking.status;
+  const people = booking.participantsCount ? `${booking.participantsCount} people` : '';
+  const tone = blockTone(booking);
+  const state =
+    tone === 'noshow' ? 'No-show' : tone === 'early' ? 'Left early' : tone === 'released' ? 'Released' : '';
+  if (booking.user) return [personName(booking.user), people, state].filter(Boolean).join(' · ');
+  return [people, state || statusLabel[booking.status] || booking.status].filter(Boolean).join(' · ');
 }
 
-function blockStyle(booking: SlotBooking) {
+function blockTone(booking: SlotBooking) {
+  if (booking.released) return 'released';
+  if (booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW') return 'noshow';
+  if (booking.occupancyLifecycle === 'POSSIBLY_FINISHED_EARLY') return 'early';
+  return '';
+}
+
+function blockTitle(booking: SlotBooking) {
+  if (booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW' && !autoRelease.value) {
+    return `${booking.startHour}–${booking.endHour}. Nobody has arrived. The room stays reserved because automatic release is off.`;
+  }
+  if (booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW') {
+    return `${booking.startHour}–${booking.endHour}. Nobody has arrived. Requesting this time finishes the empty reservation.`;
+  }
+  if (booking.occupancyLifecycle === 'POSSIBLY_FINISHED_EARLY') {
+    return `${booking.startHour}–${booking.endHour}. A person was detected and then left. An administrator must confirm before the rest of the time can be booked.`;
+  }
+  if (booking.released) {
+    return `${booking.startHour}–${booking.endHour} was released. The time after this block is open.`;
+  }
+  return `${booking.startHour}–${booking.endHour}`;
+}
+
+function placedBookings(room: TimetableRoom) {
+  const sorted = [...room.bookings].sort(
+    (a, b) => toMinutes(a.startHour) - toMinutes(b.startHour) || toMinutes(a.endHour) - toMinutes(b.endHour),
+  );
+  const laneEnds: number[] = [];
+  return sorted.map((booking) => {
+    const start = toMinutes(booking.startHour);
+    const end = toMinutes(booking.endHour);
+    let lane = laneEnds.findIndex((laneEnd) => laneEnd <= start);
+    if (lane < 0) {
+      lane = laneEnds.length;
+      laneEnds.push(end);
+    } else {
+      laneEnds[lane] = end;
+    }
+    return { booking, lane };
+  });
+}
+
+function trackHeight(room: TimetableRoom) {
+  const lanes = placedBookings(room).reduce((max, item) => Math.max(max, item.lane + 1), 1);
+  return `${26 + lanes * 52 + 8}px`;
+}
+
+function blockStyle(booking: SlotBooking, lane: number) {
   const start = Math.max(toMinutes(booking.startHour), dayStart);
   const end = Math.min(toMinutes(booking.endHour), dayEnd);
   const span = dayEnd - dayStart;
   return {
     left: `${((start - dayStart) / span) * 100}%`,
     width: `${Math.max(((end - start) / span) * 100, 2)}%`,
+    top: `${26 + lane * 52}px`,
+    height: '46px',
   };
 }
 
@@ -285,15 +332,15 @@ function onTrackClick(event: MouseEvent, room: TimetableRoom) {
   const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
   const minute = dayStart + ratio * (dayEnd - dayStart);
   const snapped = Math.max(dayStart, Math.min(dayEnd - 30, Math.floor(minute / 30) * 30));
-  const overlaps = room.bookings.some(
-    (booking) => toMinutes(booking.startHour) < snapped + 30 && toMinutes(booking.endHour) > snapped,
-  );
-  if (overlaps) return;
-  const next = room.bookings
-    .map((booking) => toMinutes(booking.startHour))
-    .filter((start) => start > snapped)
-    .sort((a, b) => a - b)[0];
-  const end = Math.min(snapped + 60, next ?? dayEnd);
+  if (room.bookingType === 'FULLY') {
+    const taken = room.bookings.some((booking) => {
+      if (!['APPROVED', 'UNDER_REVIEW'].includes(booking.status)) return false;
+      if (autoRelease.value && booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW') return false;
+      return toMinutes(booking.startHour) <= snapped && snapped < toMinutes(booking.endHour);
+    });
+    if (taken) return;
+  } else if (occupiedAt(room.bookings, snapped) >= room.capacity) return;
+  const end = Math.min(snapped + 60, dayEnd);
   if (end <= snapped) return;
   openCreate(room, formatMinutes(snapped), formatMinutes(end));
 }

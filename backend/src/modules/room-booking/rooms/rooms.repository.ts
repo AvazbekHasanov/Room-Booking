@@ -9,6 +9,7 @@ export interface RoomRow {
   roomNumber: string | null;
   roomType: string;
   bookingType: string;
+  capacity: number;
   description: string | null;
   bookingApproval: string | null;
   state: number;
@@ -77,6 +78,7 @@ export class RoomsRepository {
                state,
                booking_type AS "bookingType",
                booking_approval AS "bookingApproval",
+               capacity,
                building,
                room_number AS "roomNumber"
         FROM rooms
@@ -91,6 +93,7 @@ export class RoomsRepository {
       state: Number(row.state),
       bookingType: row.bookingType as string,
       bookingApproval: (row.bookingApproval as string | null) ?? null,
+      capacity: Number(row.capacity),
       building: row.building as string | null,
       roomNumber: row.roomNumber as string | null,
     };
@@ -122,6 +125,7 @@ export class RoomsRepository {
       roomNumber: string;
       roomType: string;
       bookingType: string;
+      capacity: number;
       description: string | null;
       bookingApproval: string;
       actorId: number;
@@ -132,9 +136,9 @@ export class RoomsRepository {
       `
         INSERT INTO rooms (
           created_at, created_by, state, building, room_number, room_type,
-          booking_type, description, booking_approval
+          booking_type, capacity, description, booking_approval
         ) VALUES (
-          now(), $1, 1, $2, $3, $4::room_types, $5::booking_types, $6, $7::booking_approval_types
+          now(), $1, 1, $2, $3, $4::room_types, $5::booking_types, $6, $7, $8::booking_approval_types
         )
         RETURNING id
       `,
@@ -144,6 +148,7 @@ export class RoomsRepository {
         input.roomNumber,
         input.roomType,
         input.bookingType,
+        input.capacity,
         input.description,
         input.bookingApproval,
       ],
@@ -158,6 +163,7 @@ export class RoomsRepository {
       roomNumber: string;
       roomType: string;
       bookingType: string;
+      capacity: number;
       description: string | null;
       bookingApproval: string;
       state: number;
@@ -172,11 +178,12 @@ export class RoomsRepository {
             room_number = $3,
             room_type = $4::room_types,
             booking_type = $5::booking_types,
-            description = $6,
-            booking_approval = $7::booking_approval_types,
-            state = $8,
+            capacity = $6,
+            description = $7,
+            booking_approval = $8::booking_approval_types,
+            state = $9,
             updated_at = now(),
-            updated_by = $9
+            updated_by = $10
         WHERE id = $1
       `,
       [
@@ -185,6 +192,7 @@ export class RoomsRepository {
         input.roomNumber,
         input.roomType,
         input.bookingType,
+        input.capacity,
         input.description,
         input.bookingApproval,
         input.state,
@@ -199,6 +207,9 @@ export class RoomsRepository {
     building?: string;
     roomType?: string;
     bookingType?: string;
+    roomId?: string;
+    limit: number;
+    offset: number;
   }) {
     const { where, values } = this.filters({
       search: filters.search,
@@ -207,27 +218,48 @@ export class RoomsRepository {
       bookingType: filters.bookingType,
       includeInactive: false,
     });
+    const queryValues = [...values];
+    let roomWhere = where;
+    if (filters.roomId) {
+      queryValues.push(filters.roomId);
+      roomWhere += ` AND r.id = $${queryValues.length}`;
+    }
+    const total = await this.db.one<{ count: number }>(
+      `SELECT count(*)::int AS count FROM rooms r WHERE ${roomWhere}`,
+      queryValues,
+    );
     const rooms = await this.db.any<RoomRow>(
       `
         SELECT ${this.columns()}
         FROM rooms r
-        WHERE ${where}
+        WHERE ${roomWhere}
         ORDER BY r.building NULLS LAST, r.room_number NULLS LAST
-        LIMIT 500
+        LIMIT $${queryValues.length + 1} OFFSET $${queryValues.length + 2}
       `,
-      values,
+      [...queryValues, filters.limit, filters.offset],
     );
-    if (rooms.length === 0) return [];
+    if (rooms.length === 0) return { total: total.count, rows: [] };
     const bookings = await this.db.any(
       `
         SELECT rb.id,
                rb.room_id AS "roomId",
                rb.user_id AS "userId",
                to_char(rb.start_hour, 'HH24:MI') AS "startHour",
-               to_char(rb.end_hour, 'HH24:MI') AS "endHour",
+               to_char(
+                 CASE
+                   WHEN rb.actual_finished_at IS NULL THEN rb.end_hour
+                   ELSE LEAST(
+                     rb.end_hour,
+                     (rb.actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time
+                   )
+                 END,
+                 'HH24:MI'
+               ) AS "endHour",
                rb.status,
                rb.description,
                rb.participants_count AS "participantsCount",
+               rb.occupancy_lifecycle AS "occupancyLifecycle",
+               (rb.actual_finished_at IS NOT NULL) AS released,
                au.first_name AS "firstName",
                au.last_name AS "lastName"
         FROM room_bookings rb
@@ -236,11 +268,17 @@ export class RoomsRepository {
           AND rb.date = $1::date
           AND rb.status IN ('UNDER_REVIEW', 'APPROVED')
           AND rb.room_id = ANY($2::uuid[])
+          AND (
+            rb.actual_finished_at IS NULL
+            OR (rb.actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time > rb.start_hour
+          )
         ORDER BY rb.start_hour
       `,
       [filters.date, rooms.map((room) => room.id)],
     );
-    return rooms.map((room) => ({
+    return {
+      total: total.count,
+      rows: rooms.map((room) => ({
       room: this.map(room),
       bookings: bookings
         .filter((booking) => booking.roomId === room.id)
@@ -255,10 +293,121 @@ export class RoomsRepository {
             booking.participantsCount === null
               ? null
               : Number(booking.participantsCount),
+          occupancyLifecycle: (booking.occupancyLifecycle as string | null) ?? null,
+          released: Boolean(booking.released),
           firstName: (booking.firstName as string | null) ?? '',
           lastName: (booking.lastName as string | null) ?? '',
         })),
-    }));
+      })),
+    };
+  }
+
+  assistantBoard() {
+    return this.db.any(
+      `
+        SELECT r.id,
+               r.building,
+               r.room_number AS "roomNumber",
+               r.room_type AS "roomType",
+               r.booking_type AS "bookingType",
+               r.capacity,
+               r.booking_approval AS "bookingApproval",
+               r.description,
+               d.device_type AS "deviceType",
+               d.connection_status AS "connectionStatus",
+               d.last_heartbeat AS "lastHeartbeat",
+               d.monitoring_enabled AS "monitoringEnabled",
+               latest.occupancy_status AS "occupancyStatus",
+               latest.detected_at AS "detectedAt",
+               latest.confidence,
+               active.id AS "bookingId",
+               to_char(active.start_hour, 'HH24:MI') AS "bookingStart",
+               to_char(active.end_hour, 'HH24:MI') AS "bookingEnd",
+               active.occupancy_lifecycle AS "lifecycle",
+               active.confirmed_vacant_minutes AS "vacantMinutes",
+               to_char(upcoming.start_hour, 'HH24:MI') AS "nextStart",
+               to_char(upcoming.end_hour, 'HH24:MI') AS "nextEnd",
+               recent.ended_at AS "recentEndedAt"
+        FROM rooms r
+        LEFT JOIN room_devices d ON d.room_id = r.id AND d.state = 1
+        LEFT JOIN LATERAL (
+          SELECT occupancy_status, detected_at, confidence
+          FROM room_occupancy_events e
+          WHERE e.room_id = r.id
+          ORDER BY e.detected_at DESC
+          LIMIT 1
+        ) latest ON true
+        LEFT JOIN LATERAL (
+          SELECT id, start_hour, end_hour, occupancy_lifecycle, confirmed_vacant_minutes
+          FROM room_bookings rb
+          WHERE rb.room_id = r.id
+            AND rb.state = 1
+            AND rb.date = CURRENT_DATE
+            AND rb.status IN ('UNDER_REVIEW', 'APPROVED')
+            AND (rb.date + rb.start_hour) AT TIME ZONE current_setting('TIMEZONE') <= now()
+            AND (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE') > now()
+            AND (rb.actual_finished_at IS NULL OR rb.actual_finished_at > now())
+          ORDER BY rb.start_hour
+          LIMIT 1
+        ) active ON true
+        LEFT JOIN LATERAL (
+          SELECT start_hour, end_hour
+          FROM room_bookings rb
+          WHERE rb.room_id = r.id
+            AND rb.state = 1
+            AND rb.status IN ('UNDER_REVIEW', 'APPROVED')
+            AND (rb.date + rb.start_hour) AT TIME ZONE current_setting('TIMEZONE') > now()
+            AND (rb.actual_finished_at IS NULL OR rb.actual_finished_at > now())
+          ORDER BY rb.date, rb.start_hour
+          LIMIT 1
+        ) upcoming ON true
+        LEFT JOIN LATERAL (
+          SELECT (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE') AS ended_at
+          FROM room_bookings rb
+          WHERE rb.room_id = r.id
+            AND rb.state = 1
+            AND rb.status = 'APPROVED'
+            AND (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE') <= now()
+            AND (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE') > now() - interval '3 hours'
+          ORDER BY rb.date DESC, rb.end_hour DESC
+          LIMIT 1
+        ) recent ON true
+        WHERE r.state = 1
+        ORDER BY r.building NULLS LAST, r.room_number NULLS LAST
+      `,
+    );
+  }
+
+  dayReservations(date: string) {
+    return this.db.any(
+      `
+        SELECT rb.room_id AS "roomId",
+               to_char(rb.start_hour, 'HH24:MI') AS "startHour",
+               to_char(
+                 CASE
+                   WHEN rb.actual_finished_at IS NULL THEN rb.end_hour
+                   ELSE LEAST(
+                     rb.end_hour,
+                     (rb.actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time
+                   )
+                 END,
+                 'HH24:MI'
+               ) AS "endHour",
+               rb.status,
+               rb.participants_count AS "participantsCount",
+               rb.occupancy_lifecycle AS "occupancyLifecycle"
+        FROM room_bookings rb
+        WHERE rb.state = 1
+          AND rb.date = $1::date
+          AND rb.status IN ('UNDER_REVIEW', 'APPROVED')
+          AND (
+            rb.actual_finished_at IS NULL
+            OR (rb.actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time > rb.start_hour
+          )
+        ORDER BY rb.start_hour
+      `,
+      [date],
+    );
   }
 
   private filters(filters: {
@@ -301,6 +450,7 @@ export class RoomsRepository {
       r.room_number AS "roomNumber",
       r.room_type AS "roomType",
       r.booking_type AS "bookingType",
+      r.capacity,
       r.description,
       r.booking_approval AS "bookingApproval",
       r.state,
@@ -313,6 +463,7 @@ export class RoomsRepository {
     return {
       ...row,
       state: Number(row.state),
+      capacity: Number(row.capacity),
       building: row.building ?? '',
       roomNumber: row.roomNumber ?? '',
     };

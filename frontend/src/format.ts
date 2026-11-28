@@ -20,8 +20,8 @@ export const roomTypeOptions = [
 ];
 
 export const bookingTypeOptions = [
-  { value: 'FULLY', label: 'Full day' },
-  { value: 'PARTIAL', label: 'Time slots' },
+  { value: 'FULLY', label: 'Whole room' },
+  { value: 'PARTIAL', label: 'Shared seats' },
 ];
 
 export const approvalOptions = [
@@ -43,6 +43,61 @@ export const roomTypeLabel = labels(roomTypeOptions);
 export const bookingTypeLabel = labels(bookingTypeOptions);
 export const approvalLabel = labels(approvalOptions);
 export const statusLabel = labels(statusOptions);
+
+export const occupancyStatusLabel: Record<string, string> = {
+  OCCUPIED: 'Occupied',
+  VACANT: 'Vacant',
+  UNKNOWN: 'Unknown',
+  DEVICE_OFFLINE: 'Device offline',
+  CAMERA_OFFLINE: 'Camera offline',
+};
+
+export const occupancyClassLabel: Record<string, string> = {
+  OCCUPIED_WITH_BOOKING: 'Occupied, booking active',
+  OCCUPIED_WITHOUT_BOOKING: 'Occupied, no booking',
+  OCCUPIED_BEFORE_BOOKING: 'Occupied before booking',
+  OCCUPIED_AFTER_BOOKING: 'Occupied after booking',
+  BOOKED_BUT_VACANT: 'Booked, nobody detected',
+  VACANT: 'Vacant',
+  WITH_ACTIVE_BOOKING: 'Active booking',
+  WITHOUT_BOOKING: 'No booking',
+  BEFORE_BOOKING: 'Before booking',
+  AFTER_BOOKING: 'After booking',
+};
+
+export const situationLabel: Record<string, string> = {
+  AVAILABLE: 'Available now',
+  OCCUPIED: 'Occupied',
+  BOOKED: 'Reserved',
+  BOOKED_BUT_VACANT: 'Reserved, not confirmed',
+  POSSIBLE_NO_SHOW: 'Possible no-show',
+  POSSIBLY_FINISHED_EARLY: 'May have finished early',
+  OCCUPIED_WITHOUT_BOOKING: 'Occupied, no booking',
+  POSSIBLE_OVERSTAY: 'Possible overstay',
+  DEVICE_OFFLINE: 'Camera offline',
+};
+
+export const permissionHelp: Record<string, string> = {
+  ROOM_VIEW: 'See the room catalog.',
+  ROOM_CREATE: 'Add rooms.',
+  ROOM_UPDATE: 'Edit rooms.',
+  ROOM_DELETE: 'Deactivate rooms.',
+  BOOKING_CREATE: 'Request a room.',
+  BOOKING_VIEW: 'See every booking, not only their own.',
+  BOOKING_APPROVE: 'Approve booking requests.',
+  BOOKING_REJECT: 'Reject booking requests.',
+  BOOKING_MANAGE: 'Cancel bookings and confirm an early finish.',
+  USER_MANAGE: 'Manage accounts and these permissions.',
+  OCCUPANCY_VIEW: 'See camera occupancy, no-shows, and early finishes.',
+  OCCUPANCY_MANAGE: 'Change occupancy rules and camera monitoring.',
+};
+
+export const alertTypeLabel: Record<string, string> = {
+  POSSIBLE_NO_SHOW: 'Possible no-show',
+  OCCUPIED_WITHOUT_BOOKING: 'Occupied without booking',
+  POSSIBLE_OVERSTAY: 'Possible overstay',
+  DEVICE_OFFLINE: 'Device offline',
+};
 
 export function statusSeverity(status: string) {
   if (status === 'APPROVED') return 'success';
@@ -99,6 +154,48 @@ export function formatMinutes(total: number) {
 export function toMinutes(value: string) {
   const [hours, minutes] = value.split(':').map(Number);
   return hours * 60 + minutes;
+}
+
+export function peopleInBooking(booking: { participantsCount?: number | null }) {
+  if (booking.participantsCount == null) return 1;
+  return Math.max(0, Number(booking.participantsCount));
+}
+
+export function peakOccupied(
+  bookings: { startHour: string; endHour: string; participantsCount?: number | null }[],
+  startHour: string,
+  endHour: string,
+) {
+  const start = toMinutes(startHour);
+  const end = toMinutes(endHour);
+  const points = new Set<number>([start]);
+  for (const booking of bookings) {
+    const begin = toMinutes(booking.startHour);
+    if (begin >= start && begin < end) points.add(begin);
+  }
+  let peak = 0;
+  for (const point of points) {
+    const occupied = bookings.reduce((sum, booking) => {
+      const begin = toMinutes(booking.startHour);
+      const finish = toMinutes(booking.endHour);
+      if (begin <= point && point < finish) return sum + peopleInBooking(booking);
+      return sum;
+    }, 0);
+    peak = Math.max(peak, occupied);
+  }
+  return peak;
+}
+
+export function occupiedAt(
+  bookings: { startHour: string; endHour: string; participantsCount?: number | null }[],
+  minute: number,
+) {
+  return bookings.reduce((sum, booking) => {
+    const begin = toMinutes(booking.startHour);
+    const finish = toMinutes(booking.endHour);
+    if (begin <= minute && minute < finish) return sum + peopleInBooking(booking);
+    return sum;
+  }, 0);
 }
 
 export function personName(person?: { firstName?: string; lastName?: string } | null) {

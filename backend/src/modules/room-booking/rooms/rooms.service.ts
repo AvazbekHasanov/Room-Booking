@@ -16,11 +16,21 @@ import {
   RoomPermission,
 } from '../permissions';
 import { BookingsRepository } from '../bookings/bookings.repository';
-import { evaluateAvailability, isValidTime } from '../bookings/booking-rules';
+import { BookingsService } from '../bookings/bookings.service';
+import { evaluateAvailability, intervalsOverlap, isValidTime, toMinutes } from '../bookings/booking-rules';
+import { OccupancyRepository } from '../occupancy/occupancy.repository';
+import { OccupancySettings } from '../occupancy/occupancy-rules';
 import { RoomsRepository } from './rooms.repository';
+import {
+  deriveSituation,
+  explainRecommendation,
+  situationBookable,
+  situationCopy,
+} from './room-situation';
 import {
   AvailabilityQueryDto,
   CreateRoomDto,
+  RecommendQueryDto,
   RoomListQueryDto,
   TimetableQueryDto,
   UpdateRoomDto,
@@ -32,6 +42,8 @@ export class RoomsService {
     @Inject('PG_DB') private readonly db: IDatabase<any>,
     private readonly roomsRepository: RoomsRepository,
     private readonly bookingsRepository: BookingsRepository,
+    private readonly bookingsService: BookingsService,
+    private readonly occupancyRepository: OccupancyRepository,
   ) {}
 
   async meta(user: AuthUser) {
@@ -52,7 +64,7 @@ export class RoomsService {
       roomType: query.roomType,
       bookingType: query.bookingType,
       includeInactive: Boolean(query.includeInactive) && this.canSeeInactive(user),
-      limit: query.limit ?? 100,
+      limit: query.limit ?? 10,
       offset: query.offset ?? 0,
     });
   }
@@ -86,6 +98,7 @@ export class RoomsService {
           roomNumber: dto.roomNumber,
           roomType: dto.roomType,
           bookingType: dto.bookingType,
+          capacity: dto.capacity,
           description: dto.description?.trim() || null,
           bookingApproval: dto.bookingApproval,
           actorId: user.id,
@@ -107,6 +120,7 @@ export class RoomsService {
         roomNumber: dto.roomNumber ?? existing.roomNumber,
         roomType: dto.roomType ?? existing.roomType,
         bookingType: dto.bookingType ?? existing.bookingType,
+        capacity: dto.capacity ?? existing.capacity,
         description:
           dto.description === undefined
             ? existing.description
@@ -148,18 +162,26 @@ export class RoomsService {
 
   async timetable(query: TimetableQueryDto, user: AuthUser) {
     const date = this.calendarDate(query.date);
-    const rows = await this.roomsRepository.timetable({
+    await this.bookingsService.refreshLifecycles();
+    const settings = await this.occupancyRepository.settings();
+    const result = await this.roomsRepository.timetable({
       date,
       search: query.search || undefined,
       building: query.building || undefined,
       roomType: query.roomType,
       bookingType: query.bookingType,
+      roomId: query.roomId,
+      limit: query.limit ?? 10,
+      offset: query.offset ?? 0,
     });
     return {
       date,
-      rooms: rows.map(({ room, bookings }) => ({
+      autoNoShowReleaseEnabled: settings.autoNoShowReleaseEnabled,
+      noShowGraceMinutes: settings.noShowGraceMinutes,
+      earlyFinishVacancyMinutes: settings.earlyFinishVacancyMinutes,
+      total: result.total,
+      rooms: result.rows.map(({ room, bookings }) => ({
         ...room,
-        reservedForDate: room.bookingType === 'FULLY' && bookings.length > 0,
         bookings: bookings.map((booking) => {
           const sensitive = this.canSeeSensitive(user, booking.userId);
           return {
@@ -169,7 +191,9 @@ export class RoomsService {
             status: booking.status,
             own: booking.userId === user.id,
             description: sensitive ? booking.description : null,
-            participantsCount: sensitive ? booking.participantsCount : null,
+            participantsCount: booking.participantsCount,
+            occupancyLifecycle: booking.occupancyLifecycle,
+            released: booking.released,
             user: sensitive
               ? { firstName: booking.firstName, lastName: booking.lastName }
               : null,
@@ -201,10 +225,199 @@ export class RoomsService {
       existing,
       startHour,
       endHour,
+      participantsCount: query.participantsCount ?? 1,
+      capacity: room.capacity,
     });
     return {
       available: decision.ok,
       reason: decision.ok === false ? decision.reason : null,
+    };
+  }
+
+  async assistant(user: AuthUser) {
+    const settings = await this.occupancyRepository.settings();
+    const rows = await this.roomsRepository.assistantBoard();
+    const sensitive = hasPermission(
+      user,
+      RoomPermission.OCCUPANCY_VIEW,
+      RoomPermission.OCCUPANCY_MANAGE,
+    );
+    return {
+      autoNoShowReleaseEnabled: settings.autoNoShowReleaseEnabled,
+      noShowGraceMinutes: settings.noShowGraceMinutes,
+      earlyFinishVacancyMinutes: settings.earlyFinishVacancyMinutes,
+      rooms: rows.map((row) => this.presentAssistant(row, settings, sensitive)),
+    };
+  }
+
+  async recommend(query: RecommendQueryDto, user: AuthUser) {
+    const date = this.calendarDate(query.date);
+    const startHour = this.clock(query.startHour);
+    const endHour = this.clock(query.endHour);
+    if (toMinutes(endHour) <= toMinutes(startHour)) {
+      throw new BadRequestException('End time must be later than start time');
+    }
+    if (await this.bookingsRepository.isPastStart(date, startHour, this.db)) {
+      throw new BadRequestException('Bookings must start in the future');
+    }
+    const settings = await this.occupancyRepository.settings();
+    const sensitive = hasPermission(
+      user,
+      RoomPermission.OCCUPANCY_VIEW,
+      RoomPermission.OCCUPANCY_MANAGE,
+    );
+    const [board, reservations] = await Promise.all([
+      this.roomsRepository.assistantBoard(),
+      this.roomsRepository.dayReservations(date),
+    ]);
+    const byRoom = new Map<string, Array<Record<string, any>>>();
+    for (const row of reservations) {
+      const list = byRoom.get(row.roomId) ?? [];
+      list.push(row);
+      byRoom.set(row.roomId, list);
+    }
+    const floor = query.floor?.trim().toLowerCase();
+    const rooms = board
+      .filter((row) => {
+        if (query.building && row.building !== query.building) return false;
+        if (query.roomType && row.roomType !== query.roomType) return false;
+        if (query.bookingType && row.bookingType !== query.bookingType) return false;
+        if (query.approval && (row.bookingApproval || 'REQUIRED') !== query.approval) return false;
+        if (floor) {
+          const number = String(row.roomNumber ?? '').toLowerCase();
+          if (!number.startsWith(floor) && !number.includes(`.${floor}`)) return false;
+        }
+        return true;
+      })
+      .map((row) => {
+        const live = this.presentAssistant(row, settings, sensitive);
+        const day = byRoom.get(row.id) ?? [];
+        const replacesNoShow =
+          settings.autoNoShowReleaseEnabled &&
+          day.some(
+            (item) =>
+              item.occupancyLifecycle === 'POSSIBLE_NO_SHOW' &&
+              intervalsOverlap(startHour, endHour, item.startHour, item.endHour),
+          );
+        const existing = day
+          .filter(
+            (item) =>
+              !(settings.autoNoShowReleaseEnabled && item.occupancyLifecycle === 'POSSIBLE_NO_SHOW'),
+          )
+          .map((item) => ({
+            startHour: item.startHour as string,
+            endHour: item.endHour as string,
+            status: item.status as string,
+            participantsCount:
+              item.participantsCount == null ? null : Number(item.participantsCount),
+          }));
+        const decision = evaluateAvailability({
+          bookingType: row.bookingType,
+          existing,
+          startHour,
+          endHour,
+          participantsCount: query.participants,
+          capacity: Number(row.capacity),
+        });
+        const explanation = explainRecommendation({
+          roomLabel: [row.building, row.roomNumber].filter(Boolean).join(' '),
+          capacity: Number(row.capacity),
+          participants: query.participants,
+          approvalRequired: (row.bookingApproval || 'REQUIRED') === 'REQUIRED',
+          availabilityOk: decision.ok,
+          availabilityReason: decision.ok === false ? decision.reason : null,
+          situation: live.situation,
+          confirmedVacant: live.confirmedVacant,
+          monitored: live.monitored,
+          autoNoShowRelease: settings.autoNoShowReleaseEnabled,
+          replacesNoShow,
+        });
+        return {
+          ...live,
+          suitable: explanation.suitable,
+          score: explanation.score,
+          reason: explanation.reason,
+          replacesNoShow,
+          requestedTimeFree: decision.ok,
+        };
+      })
+      .sort((a, b) => Number(b.suitable) - Number(a.suitable) || b.score - a.score);
+    return {
+      date,
+      startHour,
+      endHour,
+      participants: query.participants,
+      autoNoShowReleaseEnabled: settings.autoNoShowReleaseEnabled,
+      rooms,
+    };
+  }
+
+  private presentAssistant(row: any, settings: OccupancySettings, sensitive: boolean) {
+    const now = Date.now();
+    const monitored = Boolean(row.deviceType);
+    const heartbeat = row.lastHeartbeat ? new Date(row.lastHeartbeat).getTime() : 0;
+    const stale = !heartbeat || now - heartbeat > settings.heartbeatTimeoutSeconds * 1000;
+    const localCamera = row.deviceType === 'LOCAL_CAMERA';
+    const deviceOffline =
+      monitored &&
+      (row.connectionStatus === 'OFFLINE' ||
+        row.connectionStatus === 'CAMERA_OFFLINE' ||
+        (localCamera && row.monitoringEnabled && stale) ||
+        (localCamera && !row.monitoringEnabled) ||
+        (!localCamera && stale));
+    const detectedAt = row.detectedAt ? new Date(row.detectedAt).getTime() : 0;
+    const gap = Math.max(settings.heartbeatTimeoutSeconds, settings.periodicIntervalSeconds) * 1000;
+    const presence =
+      row.occupancyStatus === 'OCCUPIED' || row.occupancyStatus === 'VACANT'
+        ? row.occupancyStatus
+        : 'UNKNOWN';
+    const presenceFresh = !deviceOffline && detectedAt > 0 && now - detectedAt <= gap;
+    const recentEnded = row.recentEndedAt ? new Date(row.recentEndedAt).getTime() : 0;
+    const overstay =
+      recentEnded > 0 && now - recentEnded <= settings.overstayGraceMinutes * 60_000;
+    const situation = deriveSituation({
+      monitored,
+      deviceOffline,
+      presence,
+      presenceFresh,
+      activeBooking: Boolean(row.bookingId),
+      lifecycle: row.lifecycle ?? null,
+      overstay,
+    });
+    const confirmedVacant = !deviceOffline && presenceFresh && presence === 'VACANT';
+    const copy = situationCopy(situation, {
+      confirmedVacant,
+      monitored,
+      autoNoShowRelease: settings.autoNoShowReleaseEnabled,
+    });
+    return {
+      id: row.id as string,
+      building: row.building ?? '',
+      roomNumber: row.roomNumber ?? '',
+      roomType: row.roomType,
+      bookingType: row.bookingType,
+      capacity: Number(row.capacity),
+      bookingApproval: row.bookingApproval || 'REQUIRED',
+      description: row.description ?? null,
+      situation,
+      title: copy.title,
+      situationText: copy.description,
+      action: copy.action,
+      bookableNow: situationBookable(situation, settings.autoNoShowReleaseEnabled),
+      confirmedVacant,
+      monitored,
+      booking: row.bookingId
+        ? {
+            id: row.bookingId,
+            startHour: row.bookingStart,
+            endHour: row.bookingEnd,
+            lifecycle: row.lifecycle,
+            vacantMinutes: sensitive && row.vacantMinutes != null ? Number(row.vacantMinutes) : null,
+          }
+        : null,
+      nextReservation: row.nextStart ? { startHour: row.nextStart, endHour: row.nextEnd } : null,
+      lastDetectedAt: sensitive && row.detectedAt ? row.detectedAt : null,
+      vacantMinutes: sensitive && row.vacantMinutes != null ? Number(row.vacantMinutes) : null,
     };
   }
 

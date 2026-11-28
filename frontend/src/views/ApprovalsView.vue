@@ -33,6 +33,9 @@
         <Column header="Room">
           <template #body="{ data }">{{ roomName(data.room) }}</template>
         </Column>
+        <Column header="People">
+          <template #body="{ data }">{{ data.participantsCount ?? '—' }}</template>
+        </Column>
         <Column header="Requested by">
           <template #body="{ data }">{{ data.user ? personName(data.user) : '—' }}</template>
         </Column>
@@ -66,6 +69,7 @@ interface Row {
   startHour: string;
   endHour: string;
   description: string | null;
+  participantsCount: number | null;
   room: { building: string; roomNumber: string };
   user: { firstName: string; lastName: string } | null;
 }

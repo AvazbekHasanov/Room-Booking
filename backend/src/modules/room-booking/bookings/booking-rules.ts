@@ -4,6 +4,8 @@ export interface BlockingBooking {
   startHour: string;
   endHour: string;
   status: string;
+  participantsCount?: number | null;
+  released?: boolean;
 }
 
 export function toMinutes(value: string): number {
@@ -42,14 +44,53 @@ export function intervalsOverlap(
   return a0 < b1 && a1 > b0;
 }
 
+export function peopleInBooking(booking: { participantsCount?: number | null }) {
+  if (booking.participantsCount == null) return 1;
+  return Math.max(0, Number(booking.participantsCount));
+}
+
+/** Highest number of people already booked at any moment inside the interval. */
+export function peakOccupied(
+  bookings: BlockingBooking[],
+  startHour: string,
+  endHour: string,
+): number {
+  const start = toMinutes(startHour);
+  const end = toMinutes(endHour);
+  const points = new Set<number>([start]);
+  for (const booking of bookings) {
+    const begin = toMinutes(booking.startHour);
+    if (begin >= start && begin < end) points.add(begin);
+  }
+  let peak = 0;
+  for (const point of points) {
+    const occupied = bookings.reduce((sum, booking) => {
+      const begin = toMinutes(booking.startHour);
+      const finish = toMinutes(booking.endHour);
+      if (begin <= point && point < finish) return sum + peopleInBooking(booking);
+      return sum;
+    }, 0);
+    peak = Math.max(peak, occupied);
+  }
+  return peak;
+}
+
 export function evaluateAvailability(input: {
   bookingType: 'FULLY' | 'PARTIAL' | string;
   existing: BlockingBooking[];
   startHour: string;
   endHour: string;
+  participantsCount: number;
+  capacity: number;
 }): { ok: true } | { ok: false; reason: string } {
   if (toMinutes(input.endHour) <= toMinutes(input.startHour)) {
     return { ok: false, reason: 'End time must be later than start time' };
+  }
+  if (input.participantsCount < 1) {
+    return { ok: false, reason: 'Enter the number of participants' };
+  }
+  if (input.participantsCount > input.capacity) {
+    return { ok: false, reason: `This room seats ${input.capacity} people` };
   }
 
   const blocking = input.existing.filter((booking) =>
@@ -57,27 +98,24 @@ export function evaluateAvailability(input: {
   );
 
   if (input.bookingType === 'FULLY') {
-    if (blocking.length > 0) {
-      return {
-        ok: false,
-        reason: 'This room is already reserved for the selected date',
-      };
+    const overlap = blocking.some((booking) =>
+      intervalsOverlap(input.startHour, input.endHour, booking.startHour, booking.endHour),
+    );
+    if (overlap) {
+      return { ok: false, reason: 'This room is already reserved for the selected time' };
     }
     return { ok: true };
   }
 
-  const overlap = blocking.some((booking) =>
-    intervalsOverlap(
-      input.startHour,
-      input.endHour,
-      booking.startHour,
-      booking.endHour,
-    ),
-  );
-  if (overlap) {
+  const peak = peakOccupied(blocking, input.startHour, input.endHour);
+  const free = input.capacity - peak;
+  if (input.participantsCount > free) {
     return {
       ok: false,
-      reason: 'The requested time overlaps an existing booking',
+      reason:
+        free <= 0
+          ? 'This room is full for the selected time'
+          : `Only ${free} seats are free for the selected time`,
     };
   }
   return { ok: true };

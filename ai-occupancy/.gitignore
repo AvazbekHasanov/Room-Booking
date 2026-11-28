@@ -1,0 +1,6 @@
+.venv/
+.device-token
+.env
+data/
+*.pt
+__pycache__/

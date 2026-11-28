@@ -19,6 +19,7 @@ import {
   AvailabilityQueryDto,
   CreateRoomDto,
   RoomListQueryDto,
+  RecommendQueryDto,
   TimetableQueryDto,
   UpdateRoomDto,
 } from './rooms.dto';
@@ -41,6 +42,16 @@ export class RoomsController {
   @Get('availability')
   availability(@Query() query: AvailabilityQueryDto) {
     return this.roomsService.availability(query);
+  }
+
+  @Get('assistant')
+  assistant(@CurrentUser() user: AuthUser) {
+    return this.roomsService.assistant(user);
+  }
+
+  @Get('recommendations')
+  recommendations(@Query() query: RecommendQueryDto, @CurrentUser() user: AuthUser) {
+    return this.roomsService.recommend(query, user);
   }
 
   @Get()

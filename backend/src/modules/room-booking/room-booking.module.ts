@@ -20,6 +20,10 @@ import { BookingsController } from './bookings/bookings.controller';
 import { AttachmentsService } from './bookings/attachments.service';
 import { DashboardService } from './dashboard/dashboard.service';
 import { DashboardController } from './dashboard/dashboard.controller';
+import { OccupancyRepository } from './occupancy/occupancy.repository';
+import { OccupancyService } from './occupancy/occupancy.service';
+import { OccupancyController } from './occupancy/occupancy.controller';
+import { OccupancyMaintenanceService } from './occupancy/occupancy-maintenance.service';
 
 @Module({
   imports: [
@@ -49,6 +53,7 @@ import { DashboardController } from './dashboard/dashboard.controller';
     RoomsController,
     BookingsController,
     DashboardController,
+    OccupancyController,
   ],
   providers: [
     AuthRepository,
@@ -62,6 +67,9 @@ import { DashboardController } from './dashboard/dashboard.controller';
     BookingsService,
     AttachmentsService,
     DashboardService,
+    OccupancyRepository,
+    OccupancyService,
+    OccupancyMaintenanceService,
     RoomJwtAuthGuard,
     RoomPermissionsGuard,
     { provide: APP_GUARD, useClass: RoomJwtAuthGuard },

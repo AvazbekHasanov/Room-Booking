@@ -81,6 +81,12 @@ export class CreateRoomDto {
   @IsIn(BOOKING_TYPES as unknown as string[])
   bookingType: string;
 
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5000)
+  capacity: number;
+
   @IsOptional()
   @Transform(({ value }) => trim(value))
   @IsString()
@@ -113,6 +119,13 @@ export class UpdateRoomDto {
   @IsOptional()
   @IsIn(BOOKING_TYPES as unknown as string[])
   bookingType?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5000)
+  capacity?: number;
 
   @IsOptional()
   @Transform(({ value }) => (value === null ? null : trim(value)))
@@ -154,6 +167,64 @@ export class TimetableQueryDto {
   @IsOptional()
   @IsIn(BOOKING_TYPES as unknown as string[])
   bookingType?: string;
+
+  @IsOptional()
+  @IsUUID()
+  roomId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class RecommendQueryDto {
+  @IsDateString()
+  date: string;
+
+  @IsString()
+  startHour: string;
+
+  @IsString()
+  endHour: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5000)
+  participants: number;
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MaxLength(200)
+  building?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MaxLength(20)
+  floor?: string;
+
+  @IsOptional()
+  @IsIn(ROOM_TYPES as unknown as string[])
+  roomType?: string;
+
+  @IsOptional()
+  @IsIn(BOOKING_TYPES as unknown as string[])
+  bookingType?: string;
+
+  @IsOptional()
+  @IsIn(BOOKING_APPROVALS as unknown as string[])
+  approval?: string;
 }
 
 export class AvailabilityQueryDto {
@@ -168,4 +239,11 @@ export class AvailabilityQueryDto {
 
   @IsString()
   endHour: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5000)
+  participantsCount?: number;
 }

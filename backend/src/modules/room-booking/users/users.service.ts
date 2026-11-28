@@ -22,7 +22,7 @@ export class UsersService {
     return this.usersRepository.list({
       search: query.search?.trim() || undefined,
       state: query.state,
-      limit: query.limit ?? 50,
+      limit: query.limit ?? 10,
       offset: query.offset ?? 0,
     });
   }

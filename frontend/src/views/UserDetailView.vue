@@ -21,7 +21,7 @@
         />
         <label :for="permission.id">
           <strong>{{ permission.name }}</strong>
-          <span>{{ permission.code }}</span>
+          <span>{{ permissionHelp[permission.code] || permission.code }}</span>
         </label>
       </div>
       <p v-if="selfLocked" class="muted">You cannot change your own permissions.</p>
@@ -36,7 +36,7 @@ import { useToast } from 'primevue/usetoast';
 import Button from 'primevue/button';
 import Checkbox from 'primevue/checkbox';
 import { api, errorMessage, http } from '../api';
-import { personName } from '../format';
+import { permissionHelp, personName } from '../format';
 import { useAuthStore } from '../stores/auth';
 
 interface Permission {

@@ -23,6 +23,7 @@ export class RoomBootstrapService implements OnModuleInit {
   async onModuleInit() {
     await this.ensurePermissions();
     await this.ensureAdministrator();
+    await this.grantAdmins();
   }
 
   private async ensurePermissions() {
@@ -122,6 +123,19 @@ export class RoomBootstrapService implements OnModuleInit {
       }
       await this.grantAll(t, userId);
     });
+  }
+
+  private async grantAdmins() {
+    const admins = await this.db.any<{ id: number }>(
+      `
+        SELECT id
+        FROM auth_users
+        WHERE user_type = 'ADMIN' AND state = 1
+      `,
+    );
+    for (const admin of admins) {
+      await this.grantAll(this.db, Number(admin.id));
+    }
   }
 
   private async grantAll(conn: IDatabase<any>, userId: number) {

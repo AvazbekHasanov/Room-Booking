@@ -30,6 +30,16 @@ export interface BookingRecord {
   firstName: string;
   lastName: string;
   email: string;
+  occupancyLifecycle: string;
+  actualStartedAt: Date | string | null;
+  actualFinishedAt: Date | string | null;
+  finishReason: string | null;
+  finishNote: string | null;
+  finishDifferenceMinutes: number | null;
+  actualDurationMinutes: number | null;
+  confirmedVacantMinutes: number | null;
+  lastPersonAt: Date | string | null;
+  lastPersonConfidence: number | null;
 }
 
 @Injectable()
@@ -44,6 +54,7 @@ export class BookingsRepository {
       dateFrom?: string;
       dateTo?: string;
       search?: string;
+      occupancyLifecycle?: string;
       limit: number;
       offset: number;
     },
@@ -62,6 +73,9 @@ export class BookingsRepository {
     if (filters.roomId) clauses.push(`rb.room_id = ${bind(filters.roomId)}::uuid`);
     if (filters.dateFrom) clauses.push(`rb.date >= ${bind(filters.dateFrom)}::date`);
     if (filters.dateTo) clauses.push(`rb.date <= ${bind(filters.dateTo)}::date`);
+    if (filters.occupancyLifecycle) {
+      clauses.push(`rb.occupancy_lifecycle = ${bind(filters.occupancyLifecycle)}`);
+    }
     if (filters.search) {
       const term = `%${filters.search.replace(/[\\%_]/g, '\\$&')}%`;
       const p = bind(term);
@@ -92,6 +106,7 @@ export class BookingsRepository {
         JOIN rooms r ON r.id = rb.room_id
         JOIN auth_users au ON au.id = rb.user_id
         LEFT JOIN attachments att ON att.id = rb.attachments_file_id AND att.state = 1
+        ${this.personJoin()}
         WHERE ${where}
         ORDER BY rb.date DESC, rb.start_hour DESC, rb.created_at DESC
         LIMIT $${values.length + 1} OFFSET $${values.length + 2}
@@ -109,6 +124,7 @@ export class BookingsRepository {
         JOIN rooms r ON r.id = rb.room_id
         JOIN auth_users au ON au.id = rb.user_id
         LEFT JOIN attachments att ON att.id = rb.attachments_file_id AND att.state = 1
+        ${this.personJoin()}
         WHERE rb.id = $1 AND rb.state = 1
       `,
       [id],
@@ -126,6 +142,7 @@ export class BookingsRepository {
       date: string;
       startHour: string;
       endHour: string;
+      participantsCount: number | null;
     }>(
       `
         SELECT id,
@@ -135,7 +152,8 @@ export class BookingsRepository {
                state,
                to_char(date, 'YYYY-MM-DD') AS date,
                to_char(start_hour, 'HH24:MI') AS "startHour",
-               to_char(end_hour, 'HH24:MI') AS "endHour"
+               to_char(end_hour, 'HH24:MI') AS "endHour",
+               participants_count AS "participantsCount"
         FROM room_bookings
         WHERE id = $1
         FOR UPDATE
@@ -154,29 +172,52 @@ export class BookingsRepository {
       startHour: string;
       endHour: string;
       status: string;
+      participantsCount: number | null;
+      released: boolean;
     }>(
       `
         SELECT to_char(start_hour, 'HH24:MI') AS "startHour",
-               to_char(end_hour, 'HH24:MI') AS "endHour",
-               status
+               to_char(
+                 CASE
+                   WHEN actual_finished_at IS NULL THEN end_hour
+                   ELSE LEAST(
+                     end_hour,
+                     (actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time
+                   )
+                 END,
+                 'HH24:MI'
+               ) AS "endHour",
+               status,
+               participants_count AS "participantsCount",
+               (actual_finished_at IS NOT NULL) AS released
         FROM room_bookings
         WHERE room_id = $1
           AND date = $2::date
           AND state = 1
           AND status IN ('UNDER_REVIEW', 'APPROVED')
           AND ($3::uuid IS NULL OR id <> $3::uuid)
+          AND (
+            actual_finished_at IS NULL
+            OR (actual_finished_at AT TIME ZONE current_setting('TIMEZONE'))::time > start_hour
+          )
       `,
       [roomId, date, excludeId],
     );
-    return rows;
+    return rows.map((row) => ({
+      startHour: row.startHour,
+      endHour: row.endHour,
+      status: row.status,
+      participantsCount:
+        row.participantsCount == null ? null : Number(row.participantsCount),
+      released: row.released,
+    }));
   }
 
   async isPastStart(date: string, startHour: string, conn: Conn) {
     const row = await conn.one<{ past: boolean }>(
       `
         SELECT (
-          $1::date < CURRENT_DATE
-          OR ($1::date = CURRENT_DATE AND $2::time <= LOCALTIME)
+          ($1::date + $2::time) AT TIME ZONE current_setting('TIMEZONE') < now() - interval '1 minute'
         ) AS past
       `,
       [date, startHour],
@@ -261,6 +302,21 @@ export class BookingsRepository {
         UPDATE room_bookings
         SET status = 'CANCELED'::booking_statuses,
             cancellation_note = $3,
+            finish_reason = 'ADMIN_MANUAL_CANCELLATION',
+            finish_note = $3,
+            occupancy_lifecycle = 'CANCELED',
+            actual_finished_at = CASE
+              WHEN (date + start_hour) AT TIME ZONE current_setting('TIMEZONE') <= now()
+                THEN now()
+              ELSE actual_finished_at
+            END,
+            finish_difference_minutes = CASE
+              WHEN (date + start_hour) AT TIME ZONE current_setting('TIMEZONE') <= now()
+                THEN ROUND(EXTRACT(EPOCH FROM (
+                  now() - ((date + end_hour) AT TIME ZONE current_setting('TIMEZONE'))
+                )) / 60)::int
+              ELSE finish_difference_minutes
+            END,
             updated_at = now(),
             updated_by = $2
         WHERE id = $1
@@ -315,7 +371,37 @@ export class BookingsRepository {
       r.state AS "roomState",
       au.first_name AS "firstName",
       au.last_name AS "lastName",
-      au.username AS email
+      au.username AS email,
+      rb.occupancy_lifecycle AS "occupancyLifecycle",
+      rb.actual_started_at AS "actualStartedAt",
+      rb.actual_finished_at AS "actualFinishedAt",
+      rb.finish_reason AS "finishReason",
+      rb.finish_note AS "finishNote",
+      rb.finish_difference_minutes AS "finishDifferenceMinutes",
+      rb.actual_duration_minutes AS "actualDurationMinutes",
+      rb.confirmed_vacant_minutes AS "confirmedVacantMinutes",
+      person."lastPersonAt",
+      person."lastPersonConfidence"
+    `;
+  }
+
+  private personJoin() {
+    return `
+      LEFT JOIN LATERAL (
+        SELECT e.detected_at AS "lastPersonAt",
+               e.confidence AS "lastPersonConfidence"
+        FROM room_occupancy_events e
+        WHERE e.room_id = rb.room_id
+          AND e.occupancy_status = 'OCCUPIED'
+          AND e.detected_at >= (rb.date + rb.start_hour) AT TIME ZONE current_setting('TIMEZONE')
+            - ((SELECT early_arrival_minutes FROM occupancy_settings WHERE id = 1) || ' minutes')::interval
+          AND e.detected_at < COALESCE(
+            rb.actual_finished_at,
+            (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE')
+          )
+        ORDER BY e.detected_at DESC
+        LIMIT 1
+      ) person ON true
     `;
   }
 
@@ -352,6 +438,134 @@ export class BookingsRepository {
       firstName: row.firstName ?? '',
       lastName: row.lastName ?? '',
       email: row.email,
+      occupancyLifecycle: row.occupancyLifecycle ?? 'SCHEDULED',
+      actualStartedAt: row.actualStartedAt ?? null,
+      actualFinishedAt: row.actualFinishedAt ?? null,
+      finishReason: row.finishReason ?? null,
+      finishNote: row.finishNote ?? null,
+      finishDifferenceMinutes:
+        row.finishDifferenceMinutes == null ? null : Number(row.finishDifferenceMinutes),
+      actualDurationMinutes:
+        row.actualDurationMinutes == null ? null : Number(row.actualDurationMinutes),
+      confirmedVacantMinutes:
+        row.confirmedVacantMinutes == null ? null : Number(row.confirmedVacantMinutes),
+      lastPersonAt: row.lastPersonAt ?? null,
+      lastPersonConfidence:
+        row.lastPersonConfidence == null ? null : Number(row.lastPersonConfidence),
     };
+  }
+
+  unfinishedApproved(conn: Conn = this.db) {
+    return conn.any<{
+      id: string;
+      roomId: string;
+      lifecycle: string;
+      startAt: Date;
+      endAt: Date;
+    }>(
+      `
+        SELECT rb.id,
+               rb.room_id AS "roomId",
+               rb.occupancy_lifecycle AS lifecycle,
+               (rb.date + rb.start_hour) AT TIME ZONE current_setting('TIMEZONE') AS "startAt",
+               (rb.date + rb.end_hour) AT TIME ZONE current_setting('TIMEZONE') AS "endAt"
+        FROM room_bookings rb
+        WHERE rb.state = 1
+          AND rb.status = 'APPROVED'
+          AND rb.actual_finished_at IS NULL
+          AND rb.date BETWEEN CURRENT_DATE - 1 AND CURRENT_DATE
+          AND (rb.date + rb.start_hour) AT TIME ZONE current_setting('TIMEZONE') <= now()
+      `,
+    );
+  }
+
+  overlappingApproved(roomId: string, date: string, startHour: string, endHour: string, conn: Conn) {
+    return conn.any<{ id: string; roomId: string; startAt: Date; endAt: Date }>(
+      `
+        SELECT id,
+               room_id AS "roomId",
+               (date + start_hour) AT TIME ZONE current_setting('TIMEZONE') AS "startAt",
+               (date + end_hour) AT TIME ZONE current_setting('TIMEZONE') AS "endAt"
+        FROM room_bookings
+        WHERE room_id = $1
+          AND date = $2::date
+          AND state = 1
+          AND status = 'APPROVED'
+          AND actual_finished_at IS NULL
+          AND start_hour < $4::time
+          AND end_hour > $3::time
+        FOR UPDATE
+      `,
+      [roomId, date, startHour, endHour],
+    );
+  }
+
+  async markObserved(
+    input: {
+      id: string;
+      lifecycle: string;
+      vacantSince: Date | null;
+      confirmedVacantMinutes: number | null;
+      actualStartedAt: Date | null;
+    },
+    conn: Conn,
+  ) {
+    await conn.none(
+      `
+        UPDATE room_bookings
+        SET occupancy_lifecycle = $2,
+            vacant_since = $3,
+            confirmed_vacant_minutes = $4,
+            actual_started_at = $5
+        WHERE id = $1 AND actual_finished_at IS NULL AND state = 1
+      `,
+      [
+        input.id,
+        input.lifecycle,
+        input.vacantSince,
+        input.confirmedVacantMinutes,
+        input.actualStartedAt,
+      ],
+    );
+  }
+
+  async finish(
+    input: {
+      id: string;
+      actorId: number | null;
+      reason: string;
+      note: string | null;
+      at: Date;
+      lifecycle: string;
+    },
+    conn: Conn,
+  ) {
+    return conn.oneOrNone(
+      `
+        UPDATE room_bookings
+        SET actual_finished_at = $3,
+            finish_reason = $4,
+            finish_note = $5,
+            occupancy_lifecycle = $6,
+            vacant_since = NULL,
+            finish_difference_minutes = ROUND(EXTRACT(EPOCH FROM (
+              $3::timestamptz - ((date + end_hour) AT TIME ZONE current_setting('TIMEZONE'))
+            )) / 60)::int,
+            actual_duration_minutes = CASE
+              WHEN COALESCE(actual_started_at, $7::timestamptz) IS NULL THEN NULL
+              ELSE GREATEST(0, ROUND(EXTRACT(EPOCH FROM (
+                $3::timestamptz - COALESCE(actual_started_at, $7::timestamptz)
+              )) / 60)::int)
+            END,
+            updated_at = now(),
+            updated_by = $2
+        WHERE id = $1
+          AND state = 1
+          AND status = 'APPROVED'
+          AND actual_finished_at IS NULL
+        RETURNING id
+      `,
+      [input.id, input.actorId, input.at, input.reason, input.note, input.lifecycle, null],
+    );
   }
 }

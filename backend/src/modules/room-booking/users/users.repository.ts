@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { IDatabase, ITask } from 'pg-promise';
+import { ROOM_PERMISSIONS } from '../permissions';
 
 type Conn = IDatabase<any> | ITask<any>;
 
@@ -136,20 +137,7 @@ export class UsersRepository {
           AND code = ANY($1::varchar[])
         ORDER BY code
       `,
-      [
-        [
-          'ROOM_VIEW',
-          'ROOM_CREATE',
-          'ROOM_UPDATE',
-          'ROOM_DELETE',
-          'BOOKING_CREATE',
-          'BOOKING_VIEW',
-          'BOOKING_APPROVE',
-          'BOOKING_REJECT',
-          'BOOKING_MANAGE',
-          'USER_MANAGE',
-        ],
-      ],
+      [ROOM_PERMISSIONS.map((permission) => permission.code)],
     );
   }
 

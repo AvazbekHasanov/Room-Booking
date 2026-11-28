@@ -9,6 +9,8 @@ export const ROOM_PERMISSIONS = [
   { code: 'BOOKING_REJECT', name: 'Reject booking requests' },
   { code: 'BOOKING_MANAGE', name: 'Manage bookings' },
   { code: 'USER_MANAGE', name: 'Manage users and permissions' },
+  { code: 'OCCUPANCY_VIEW', name: 'View room occupancy' },
+  { code: 'OCCUPANCY_MANAGE', name: 'Manage occupancy devices' },
 ] as const;
 
 export const RoomPermission = {
@@ -22,6 +24,8 @@ export const RoomPermission = {
   BOOKING_REJECT: 'BOOKING_REJECT',
   BOOKING_MANAGE: 'BOOKING_MANAGE',
   USER_MANAGE: 'USER_MANAGE',
+  OCCUPANCY_VIEW: 'OCCUPANCY_VIEW',
+  OCCUPANCY_MANAGE: 'OCCUPANCY_MANAGE',
 } as const;
 
 export type RoomPermissionCode = (typeof ROOM_PERMISSIONS)[number]['code'];

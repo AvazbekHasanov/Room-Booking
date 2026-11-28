@@ -69,6 +69,19 @@ export class BookingListQueryDto {
   search?: string;
 
   @IsOptional()
+  @IsIn([
+    'SCHEDULED',
+    'ACTIVE',
+    'POSSIBLY_FINISHED_EARLY',
+    'POSSIBLE_NO_SHOW',
+    'FINISHED_EARLY',
+    'COMPLETED',
+    'AUTO_RELEASED',
+    'CANCELED',
+  ])
+  occupancyLifecycle?: string;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -88,6 +101,14 @@ export class RejectBookingDto {
   @MinLength(1)
   @MaxLength(2000)
   rejectedNote: string;
+}
+
+export class FinishBookingDto {
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
 }
 
 export class CancelBookingDto {

@@ -22,6 +22,8 @@
           :minDate="new Date()"
         />
       </div>
+      <p v-if="seatNote" class="muted" style="margin: 0">{{ seatNote }}</p>
+      <p v-if="releaseHint" class="muted" style="margin: 0">{{ releaseHint }}</p>
       <p v-if="slotMessage" class="slot-note">{{ slotMessage }}</p>
       <div class="form-grid">
         <div class="field">
@@ -31,7 +33,7 @@
             v-model="startHour"
             :options="times"
             :optionDisabled="startIsBusy"
-            :disabled="dayTaken || loadingSlots"
+            :disabled="loadingSlots"
           />
         </div>
         <div class="field">
@@ -41,13 +43,13 @@
             v-model="endHour"
             :options="times"
             :optionDisabled="endIsBusy"
-            :disabled="dayTaken || loadingSlots"
+            :disabled="loadingSlots"
           />
         </div>
       </div>
       <div class="field">
         <label for="participants">Participants</label>
-        <InputNumber id="participants" v-model="participantsCount" :min="1" :max="5000" />
+        <InputNumber id="participants" v-model="participantsCount" :min="1" :max="capacity" />
       </div>
       <div class="field">
         <label for="description">Description</label>
@@ -81,7 +83,7 @@ import InputNumber from 'primevue/inputnumber';
 import Select from 'primevue/select';
 import Textarea from 'primevue/textarea';
 import { api, errorMessage, http } from '../api';
-import { parseIsoDate, roomName, timeOptions, toIsoDate, toMinutes } from '../format';
+import { parseIsoDate, peakOccupied, roomName, timeOptions, toIsoDate, toMinutes } from '../format';
 
 const props = defineProps<{
   visible: boolean;
@@ -91,6 +93,7 @@ const props = defineProps<{
     roomNumber: string;
     bookingType: string;
     bookingApproval: string | null;
+    capacity: number;
   } | null;
   date: string;
   start: string;
@@ -106,6 +109,8 @@ interface OccupiedSlot {
   startHour: string;
   endHour: string;
   status: string;
+  participantsCount: number | null;
+  occupancyLifecycle?: string | null;
 }
 
 const toast = useToast();
@@ -119,27 +124,62 @@ const file = ref<File | null>(null);
 const saving = ref(false);
 const loadingSlots = ref(false);
 const occupied = ref<OccupiedSlot[]>([]);
+const autoRelease = ref(false);
 let slotRequest = 0;
 
 const roomLabel = computed(() => (props.room ? roomName(props.room) : ''));
+const capacity = computed(() => props.room?.capacity || 1);
 const hint = computed(() =>
   props.room?.bookingType === 'FULLY'
-    ? 'This room can be reserved only once on the selected date. Booked times cannot be selected.'
-    : props.room?.bookingApproval === 'NOT_REQUIRED'
-      ? 'Booked times are disabled. An available request is approved immediately.'
-      : 'Booked times are disabled. This room requires approval before the booking is confirmed.',
+    ? `This room seats ${capacity.value}. One group has it for the selected hours. Other hours that day stay open.`
+    : `This room seats ${capacity.value}. Several groups can book the same time while the combined number of people fits.`,
 );
-const dayTaken = computed(
-  () => props.room?.bookingType === 'FULLY' && occupied.value.length > 0,
-);
+const seatsFree = computed(() => {
+  if (props.room?.bookingType === 'FULLY') {
+    return timeOverlaps(startHour.value, endHour.value) ? 0 : capacity.value;
+  }
+  return capacity.value - peakOccupied(blockingSlots(), startHour.value, endHour.value);
+});
+const seatNote = computed(() => {
+  if (loadingSlots.value) return '';
+  if (toMinutes(endHour.value) <= toMinutes(startHour.value)) return '';
+  if (props.room?.bookingType === 'FULLY') {
+    return timeOverlaps(startHour.value, endHour.value)
+      ? ''
+      : 'These hours reserve the whole room. Other times today remain open.';
+  }
+  if (seatsFree.value < 0) return '';
+  return `${seatsFree.value} of ${capacity.value} seats are free for this time.`;
+});
 const slotMessage = computed(() => {
   if (loadingSlots.value) return '';
-  if (dayTaken.value) return 'This room is already reserved for the selected date.';
-  if (!times.some((time) => !startIsBusy(time))) return 'No free time remains on this date.';
+  if ((participantsCount.value || 0) > capacity.value) {
+    return `This room seats ${capacity.value} people.`;
+  }
+  if (!times.some((time) => !startIsBusy(time))) {
+    if (!autoRelease.value && occupied.value.some((booking) => booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW')) {
+      return 'No free time remains. A reservation is still held because nobody arrived, and automatic release is turned off.';
+    }
+    return 'No free time remains for this group size.';
+  }
+  if (rangeIsBusy()) {
+    return seatsFree.value <= 0
+      ? 'This room is full for the selected time.'
+      : `Only ${seatsFree.value} seats are free for the selected time.`;
+  }
   return '';
 });
+const releaseHint = computed(() => {
+  if (!autoRelease.value || !overlapsNoShow()) return '';
+  return 'Nobody has arrived for an overlapping reservation. Submitting this request finishes that empty booking.';
+});
 const canSubmit = computed(
-  () => !saving.value && !loadingSlots.value && !slotMessage.value && !rangeIsBusy(),
+  () =>
+    !saving.value &&
+    !loadingSlots.value &&
+    !slotMessage.value &&
+    (participantsCount.value || 0) >= 1 &&
+    !rangeIsBusy(),
 );
 
 watch(
@@ -167,6 +207,11 @@ watch(startHour, () => {
   if (endIsBusy(endHour.value)) chooseEnd();
 });
 
+watch(participantsCount, () => {
+  if (!props.visible) return;
+  ensureSelection();
+});
+
 function onFile(event: Event) {
   const input = event.target as HTMLInputElement;
   file.value = input.files?.[0] ?? null;
@@ -176,9 +221,21 @@ function close() {
   emit('update:visible', false);
 }
 
+function releasableNoShow(booking: OccupiedSlot) {
+  return autoRelease.value && booking.occupancyLifecycle === 'POSSIBLE_NO_SHOW';
+}
+
+function overlapsNoShow() {
+  return occupied.value.some(
+    (booking) => releasableNoShow(booking) && timeOverlapsBooking(startHour.value, endHour.value, booking),
+  );
+}
+
 function blockingSlots() {
   return occupied.value.filter(
-    (booking) => booking.status === 'UNDER_REVIEW' || booking.status === 'APPROVED',
+    (booking) =>
+      (booking.status === 'UNDER_REVIEW' || booking.status === 'APPROVED') &&
+      !releasableNoShow(booking),
   );
 }
 
@@ -192,24 +249,29 @@ function isPastStart(minutes: number) {
   return minutes <= now.getHours() * 60 + now.getMinutes();
 }
 
-function rangeIsBusy(start = startHour.value, end = endHour.value) {
+function timeOverlapsBooking(start: string, end: string, booking: OccupiedSlot) {
   const startMinutes = toMinutes(start);
   const endMinutes = toMinutes(end);
-  if (endMinutes <= startMinutes) return true;
-  if (props.room?.bookingType === 'FULLY') return blockingSlots().length > 0;
-  return blockingSlots().some(
-    (booking) => startMinutes < toMinutes(booking.endHour) && endMinutes > toMinutes(booking.startHour),
-  );
+  const begin = toMinutes(booking.startHour);
+  const finish = toMinutes(booking.endHour);
+  return startMinutes < finish && endMinutes > begin;
+}
+
+function timeOverlaps(start: string, end: string) {
+  return blockingSlots().some((booking) => timeOverlapsBooking(start, end, booking));
+}
+
+function rangeIsBusy(start = startHour.value, end = endHour.value, count = participantsCount.value || 0) {
+  const startMinutes = toMinutes(start);
+  const endMinutes = toMinutes(end);
+  if (endMinutes <= startMinutes || count < 1 || count > capacity.value) return true;
+  if (props.room?.bookingType === 'FULLY') return timeOverlaps(start, end);
+  return peakOccupied(blockingSlots(), start, end) + count > capacity.value;
 }
 
 function startIsBusy(time: string) {
   const minutes = toMinutes(time);
   if (minutes >= 20 * 60 || isPastStart(minutes)) return true;
-  if (props.room?.bookingType === 'FULLY') return blockingSlots().length > 0;
-  const inside = blockingSlots().some(
-    (booking) => minutes >= toMinutes(booking.startHour) && minutes < toMinutes(booking.endHour),
-  );
-  if (inside) return true;
   return !times.some((end) => toMinutes(end) > minutes && !rangeIsBusy(time, end));
 }
 
@@ -238,12 +300,16 @@ async function loadOccupied() {
   const date = toIsoDate(dateValue.value);
   loadingSlots.value = true;
   try {
-    const data = await api<{ rooms: Array<{ id: string; bookings: OccupiedSlot[] }> }>(
+    const data = await api<{
+      autoNoShowReleaseEnabled?: boolean;
+      rooms: Array<{ id: string; bookings: OccupiedSlot[] }>;
+    }>(
       http.get('/rooms/timetable', {
         params: { date, roomId: props.room.id, limit: 1 },
       }),
     );
     if (requestId !== slotRequest) return;
+    autoRelease.value = Boolean(data.autoNoShowReleaseEnabled);
     const room = data.rooms.find((item) => item.id === props.room?.id);
     occupied.value = room?.bookings ?? [];
     ensureSelection();

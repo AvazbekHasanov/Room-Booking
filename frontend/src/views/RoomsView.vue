@@ -43,6 +43,9 @@
         <Column header="Booking">
           <template #body="{ data }">{{ bookingTypeLabel[data.bookingType] }}</template>
         </Column>
+        <Column header="Capacity">
+          <template #body="{ data }">{{ data.capacity }}</template>
+        </Column>
         <Column header="Approval">
           <template #body="{ data }">{{ approvalLabel[data.bookingApproval] || 'Approval required' }}</template>
         </Column>
@@ -98,6 +101,7 @@ interface Room {
   roomNumber: string;
   roomType: string;
   bookingType: string;
+  capacity: number;
   bookingApproval: string | null;
   state: number;
 }

@@ -25,6 +25,7 @@ import {
   BookingListQueryDto,
   CancelBookingDto,
   CreateBookingDto,
+  FinishBookingDto,
   RejectBookingDto,
 } from './bookings.dto';
 
@@ -71,6 +72,26 @@ export class BookingsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.bookingsService.create(dto, user, file);
+  }
+
+  @Post(':id/finish')
+  @Permissions(RoomPermission.BOOKING_MANAGE)
+  finish(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FinishBookingDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.bookingsService.finish(id, dto, user, false);
+  }
+
+  @Post(':id/confirm-early-finish')
+  @Permissions(RoomPermission.BOOKING_MANAGE)
+  confirmEarlyFinish(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FinishBookingDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.bookingsService.finish(id, dto, user, true);
   }
 
   @Patch(':id/cancel')

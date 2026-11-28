@@ -4,6 +4,7 @@ import LoginView from './views/LoginView.vue';
 import RegisterView from './views/RegisterView.vue';
 import AppLayout from './layouts/AppLayout.vue';
 import DashboardView from './views/DashboardView.vue';
+import FindView from './views/FindView.vue';
 import TimetableView from './views/TimetableView.vue';
 import RoomsView from './views/RoomsView.vue';
 import RoomFormView from './views/RoomFormView.vue';
@@ -13,6 +14,8 @@ import BookingDetailView from './views/BookingDetailView.vue';
 import ApprovalsView from './views/ApprovalsView.vue';
 import UsersView from './views/UsersView.vue';
 import UserDetailView from './views/UserDetailView.vue';
+import OccupancyView from './views/OccupancyView.vue';
+import OccupancyRoomView from './views/OccupancyRoomView.vue';
 
 const roomReaders = [
   'ROOM_VIEW',
@@ -42,6 +45,7 @@ const router = createRouter({
       meta: { requiresAuth: true },
       children: [
         { path: '', name: 'dashboard', component: DashboardView },
+        { path: 'find', name: 'find', component: FindView },
         {
           path: 'timetable',
           name: 'timetable',
@@ -90,6 +94,18 @@ const router = createRouter({
           name: 'user-detail',
           component: UserDetailView,
           meta: { permissions: ['USER_MANAGE'] },
+        },
+        {
+          path: 'occupancy',
+          name: 'occupancy',
+          component: OccupancyView,
+          meta: { permissions: ['OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE'] },
+        },
+        {
+          path: 'occupancy/:roomId',
+          name: 'occupancy-room',
+          component: OccupancyRoomView,
+          meta: { permissions: ['OCCUPANCY_VIEW', 'OCCUPANCY_MANAGE'] },
         },
       ],
     },

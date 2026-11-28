@@ -4,8 +4,8 @@
       <div class="brand">
         <div class="brand-mark"><i class="pi pi-building"></i></div>
         <div>
-          <strong>Room Booking</strong>
-          <span>University rooms</span>
+          <strong>Campus rooms</strong>
+          <span>Find a usable room</span>
         </div>
       </div>
       <nav class="nav">
@@ -56,7 +56,8 @@ const menuOpen = ref(false);
 
 const titles: Record<string, string> = {
   dashboard: 'Dashboard',
-  timetable: 'Book a room',
+  find: 'Find a room',
+  timetable: 'Timetable',
   rooms: 'Rooms',
   'room-create': 'New room',
   'room-edit': 'Edit room',
@@ -66,6 +67,8 @@ const titles: Record<string, string> = {
   approvals: 'Approvals',
   users: 'Users',
   'user-detail': 'User',
+  occupancy: 'Room occupancy',
+  'occupancy-room': 'Room occupancy',
 };
 
 const title = computed(() => titles[String(route.name)] || 'Room Booking');
@@ -73,9 +76,10 @@ const title = computed(() => titles[String(route.name)] || 'Room Booking');
 const items = computed(() =>
   [
     { to: '/', label: 'Dashboard', icon: 'pi pi-home', show: true },
+    { to: '/find', label: 'Find a room', icon: 'pi pi-search', show: true },
     {
       to: '/timetable',
-      label: 'Book a room',
+      label: 'Timetable',
       icon: 'pi pi-calendar',
       show: true,
     },
@@ -97,6 +101,12 @@ const items = computed(() =>
       ),
     },
     { to: '/users', label: 'Users', icon: 'pi pi-users', show: auth.can('USER_MANAGE') },
+    {
+      to: '/occupancy',
+      label: 'Room occupancy',
+      icon: 'pi pi-eye',
+      show: auth.can('OCCUPANCY_VIEW') || auth.can('OCCUPANCY_MANAGE'),
+    },
   ].filter((item) => item.show),
 );
 
