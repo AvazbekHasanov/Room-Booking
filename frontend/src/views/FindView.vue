@@ -72,6 +72,10 @@ import {
   bookingTypeOptions,
   roomTypeLabel,
   roomTypeOptions,
+  bookingDayEnd,
+  bookingDayStart,
+  bookingSlotMinutes,
+  formatMinutes,
   timeOptions,
   toIsoDate,
 } from '../format';
@@ -93,7 +97,7 @@ interface RoomCard {
 }
 
 const router = useRouter();
-const times = timeOptions().filter((time) => time !== '08:00');
+const times = timeOptions();
 const initial = nextSearch();
 const dateValue = ref(initial.date);
 const date = ref(toIsoDate(initial.date));
@@ -152,16 +156,16 @@ async function search() {
 
 function nextSearch() {
   const now = new Date();
-  const startMinutes = Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / 30) * 30;
-  if (startMinutes >= 20 * 60) {
+  let startMinutes =
+    Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / bookingSlotMinutes) * bookingSlotMinutes;
+  if (startMinutes < bookingDayStart) startMinutes = bookingDayStart;
+  if (startMinutes >= bookingDayEnd) {
     const tomorrow = new Date(now);
     tomorrow.setDate(now.getDate() + 1);
     return { date: tomorrow, start: '09:00', end: '10:00' };
   }
-  const endMinutes = Math.min(startMinutes + 60, 20 * 60);
-  const format = (value: number) =>
-    `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
-  return { date: now, start: format(startMinutes), end: format(endMinutes) };
+  const endMinutes = Math.min(startMinutes + 60, bookingDayEnd);
+  return { date: now, start: formatMinutes(startMinutes), end: formatMinutes(endMinutes) };
 }
 
 function open(room: RoomCard) {

@@ -144,12 +144,24 @@ export function formatLongDate(value: string) {
   });
 }
 
+export const bookingDayStart = 5 * 60;
+export const bookingDayEnd = 22 * 60;
+export const bookingSlotMinutes = 15;
+
 export function timeOptions() {
   const options: string[] = [];
-  for (let minutes = 8 * 60; minutes <= 20 * 60; minutes += 30) {
+  for (let minutes = bookingDayStart; minutes <= bookingDayEnd; minutes += bookingSlotMinutes) {
     options.push(formatMinutes(minutes));
   }
   return options;
+}
+
+export function bookingHourLabels() {
+  const labels: string[] = [];
+  for (let minutes = bookingDayStart; minutes < bookingDayEnd; minutes += 60) {
+    labels.push(formatMinutes(minutes).slice(0, 2));
+  }
+  return labels;
 }
 
 export function formatMinutes(total: number) {

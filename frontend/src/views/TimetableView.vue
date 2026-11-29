@@ -121,6 +121,10 @@ import {
   addDays,
   bookingTypeLabel,
   bookingTypeOptions,
+  bookingDayEnd,
+  bookingDayStart,
+  bookingHourLabels,
+  bookingSlotMinutes,
   formatLongDate,
   formatMinutes,
   occupiedAt,
@@ -157,9 +161,9 @@ interface TimetableRoom {
   bookings: SlotBooking[];
 }
 
-const hours = ['08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19'];
-const dayStart = 8 * 60;
-const dayEnd = 20 * 60;
+const hours = bookingHourLabels();
+const dayStart = bookingDayStart;
+const dayEnd = bookingDayEnd;
 const date = ref(toIsoDate(new Date()));
 const dateValue = ref(new Date());
 const search = ref('');
@@ -331,7 +335,10 @@ function onTrackClick(event: MouseEvent, room: TimetableRoom) {
   const rect = target.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
   const minute = dayStart + ratio * (dayEnd - dayStart);
-  const snapped = Math.max(dayStart, Math.min(dayEnd - 30, Math.floor(minute / 30) * 30));
+  const snapped = Math.max(
+    dayStart,
+    Math.min(dayEnd - bookingSlotMinutes, Math.floor(minute / bookingSlotMinutes) * bookingSlotMinutes),
+  );
   if (room.bookingType === 'FULLY') {
     const taken = room.bookings.some((booking) => {
       if (!['APPROVED', 'UNDER_REVIEW'].includes(booking.status)) return false;

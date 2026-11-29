@@ -83,7 +83,15 @@ import InputNumber from 'primevue/inputnumber';
 import Select from 'primevue/select';
 import Textarea from 'primevue/textarea';
 import { api, errorMessage, http } from '../api';
-import { parseIsoDate, peakOccupied, roomName, timeOptions, toIsoDate, toMinutes } from '../format';
+import {
+  bookingDayEnd,
+  parseIsoDate,
+  peakOccupied,
+  roomName,
+  timeOptions,
+  toIsoDate,
+  toMinutes,
+} from '../format';
 
 const props = defineProps<{
   visible: boolean;
@@ -271,7 +279,7 @@ function rangeIsBusy(start = startHour.value, end = endHour.value, count = parti
 
 function startIsBusy(time: string) {
   const minutes = toMinutes(time);
-  if (minutes >= 20 * 60 || isPastStart(minutes)) return true;
+  if (minutes >= bookingDayEnd || isPastStart(minutes)) return true;
   return !times.some((end) => toMinutes(end) > minutes && !rangeIsBusy(time, end));
 }
 

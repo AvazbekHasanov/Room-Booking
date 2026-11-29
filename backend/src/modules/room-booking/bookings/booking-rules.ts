@@ -83,8 +83,16 @@ export function evaluateAvailability(input: {
   participantsCount: number;
   capacity: number;
 }): { ok: true } | { ok: false; reason: string } {
-  if (toMinutes(input.endHour) <= toMinutes(input.startHour)) {
+  const start = toMinutes(input.startHour);
+  const end = toMinutes(input.endHour);
+  if (end <= start) {
     return { ok: false, reason: 'End time must be later than start time' };
+  }
+  if (start < 5 * 60 || end > 22 * 60) {
+    return { ok: false, reason: 'Bookings run from 05:00 to 22:00' };
+  }
+  if (start % 15 !== 0 || end % 15 !== 0) {
+    return { ok: false, reason: 'Choose a time on a 15-minute interval' };
   }
   if (input.participantsCount < 1) {
     return { ok: false, reason: 'Enter the number of participants' };
