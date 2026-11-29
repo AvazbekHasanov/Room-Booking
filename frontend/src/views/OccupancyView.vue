@@ -54,8 +54,7 @@
     </form>
 
     <p class="slot-note">
-      The MacBook camera is watched by a Python process on this computer. YOLO decides whether a person is in the frame.
-      Frames stay on the Mac. The preview window shows the boxes and the confidence. Images are not saved.
+      The live camera is the XIAO ESP32-S3 Sense. The MacBook camera agent is turned off and is not started with the app.
     </p>
 
     <p v-if="refreshedAt" class="muted">Updated {{ refreshedAt }}. A stale or offline camera is shown as unknown, not as an empty room.</p>
@@ -131,7 +130,7 @@
       </DataTable>
     </div>
 
-    <div v-if="auth.can('OCCUPANCY_MANAGE')" class="panel" style="margin-bottom: 14px">
+    <div v-if="localCameraEnabled && auth.can('OCCUPANCY_MANAGE')" class="panel" style="margin-bottom: 14px">
       <h2>Assign the MacBook camera</h2>
       <p class="muted">Choose an existing room. Then start the Python agent. Start monitoring opens the camera.</p>
       <div class="filters">
@@ -201,7 +200,7 @@
           <template v-if="room.lastConfidence != null"> · confidence {{ Math.round(room.lastConfidence * 100) }}%</template>
           <template v-if="room.device.lastFps != null"> · {{ room.device.lastFps }} fps</template>
         </p>
-        <div v-if="auth.can('OCCUPANCY_MANAGE') && room.device.type === 'LOCAL_CAMERA'" class="actions">
+        <div v-if="localCameraEnabled && auth.can('OCCUPANCY_MANAGE') && room.device.type === 'LOCAL_CAMERA'" class="actions">
           <Button v-if="!room.device.monitoringEnabled" label="Start monitoring" size="small" @click="monitor(room.id, true)" />
           <Button v-else label="Stop monitoring" size="small" severity="secondary" @click="monitor(room.id, false)" />
         </div>
@@ -261,6 +260,7 @@ interface Dashboard {
 }
 
 const auth = useAuthStore();
+const localCameraEnabled = false;
 const toast = useToast();
 const rooms = ref<RoomCard[]>([]);
 const dashboard = ref<Dashboard | null>(null);

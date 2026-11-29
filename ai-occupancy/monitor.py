@@ -15,6 +15,8 @@ from occupancy import OccupancyTracker
 
 ROOT = Path(__file__).resolve().parent
 TOKEN_FILE = ROOT / ".device-token"
+# Kept in the tree, but not started. The live camera is the XIAO ESP32-S3 Sense.
+LOCAL_CAMERA_ENABLED = False
 
 
 def load_env():
@@ -83,6 +85,9 @@ def iso_now():
 
 
 def monitor(frames=None):
+    if not LOCAL_CAMERA_ENABLED:
+        print("MacBook camera agent is deactivated. The live camera is the XIAO ESP32-S3 Sense.")
+        return
     load_env()
     token, device_id = load_credentials()
     api_base = os.environ.get("API_BASE", "http://127.0.0.1:7001/api")

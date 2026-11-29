@@ -208,7 +208,7 @@ admin_email="$(env_value ADMIN_EMAIL "$root/backend/.env")"
 admin_password="$(env_value ADMIN_PASSWORD "$root/backend/.env")"
 
 mkdir -p "$log_dir"
-say "Starting the API, the website, and the camera agent."
+say "Starting the API and the website."
 echo "Leave this window open. Press Ctrl+C to stop everything."
 echo
 echo "Website   http://localhost:5173"
@@ -216,8 +216,8 @@ echo "API       http://localhost:7001"
 echo "Sign in   ${admin_email}"
 echo "Password  ${admin_password}"
 echo
-echo "The camera window starts after you sign in, open Room occupancy,"
-echo "and press Register MacBook camera on a room. Until then the agent waits."
+echo "The live camera is the XIAO ESP32-S3 Sense."
+echo "The MacBook camera agent is deactivated and is not started."
 echo "Velxio frames are scored by the API using the model downloaded above."
 echo
 
@@ -230,26 +230,6 @@ echo
   cd "$root/frontend"
   npm run dev
 ) 2>&1 | prefix "WEB" &
-
-(
-  cd "$root/ai-occupancy"
-  # shellcheck disable=SC1091
-  source .venv/bin/activate
-  announced=0
-  while true; do
-    if [[ -f .device-token ]]; then
-      echo "MacBook camera agent starting."
-      python monitor.py || echo "Camera agent stopped. It will try again in 5 seconds."
-      sleep 5
-    else
-      if [[ "$announced" -eq 0 ]]; then
-        echo "Camera agent is ready and waiting for a room registration."
-        announced=1
-      fi
-      sleep 3
-    fi
-  done
-) 2>&1 | prefix "CAMERA" &
 
 (
   attempt=0
