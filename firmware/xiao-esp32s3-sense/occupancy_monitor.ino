@@ -1,7 +1,7 @@
 #include <WiFi.h>
-#include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "esp_camera.h"
+#include "tls_http.h"
 
 // ==========================================
 // WIFI
@@ -14,14 +14,10 @@ const char* WIFI_PASSWORD = "";
 // BACKEND
 // ==========================================
 
-const char* BASE_URL =
-  "http://dianne-unadulterated-subbronchially.ngrok-free.dev";
-
-const char* ROOMS_URL =
-  "http://dianne-unadulterated-subbronchially.ngrok-free.dev/api/occupancy/v1/velxio/rooms";
-
-const char* CAMERA_URL =
-  "http://dianne-unadulterated-subbronchially.ngrok-free.dev/api/occupancy/v1/velxio/camera";
+// ngrok-free.dev answers plain HTTP with a redirect to HTTPS.
+const char* API_HOST = "dianne-unadulterated-subbronchially.ngrok-free.dev";
+const char* ROOMS_PATH = "/api/occupancy/v1/velxio/rooms";
+const char* CAMERA_PATH = "/api/occupancy/v1/velxio/camera";
 
 const char* DEVICE_TOKEN = "596b6d41810a0a818714872617088383952aea7ad8e99c2c9c7362866baff337";
 
@@ -30,7 +26,7 @@ const char* DEVICE_TOKEN = "596b6d41810a0a818714872617088383952aea7ad8e99c2c9c73
 // Forward declaration: Arduino may generate function prototypes before the Room definition.
 struct Room;
 
-// Required existing constants: WIFI_SSID, WIFI_PASSWORD, ROOMS_URL, CAMERA_URL, DEVICE_TOKEN.
+// Required existing constants: WIFI_SSID, WIFI_PASSWORD, API_HOST, DEVICE_TOKEN.
 
 
 // ==========================================
@@ -144,6 +140,7 @@ bool initializeCamera() {
 bool connectWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
+    WiFi.setSleep(false);
     return true;
   }
 
@@ -166,6 +163,8 @@ bool connectWiFi() {
     return false;
   }
 
+  WiFi.setSleep(false);
+
   Serial.println("\n[WIFI] Connected.");
   Serial.println(WiFi.localIP());
 
@@ -184,34 +183,33 @@ bool fetchRooms() {
 
   Serial.println("\n[ROOMS] Fetching rooms...");
 
-  WiFiClient client;
-  HTTPClient http;
+  String headers = String("X-Device-Token: ") + DEVICE_TOKEN +
+    "\r\nngrok-skip-browser-warning: 1\r\n";
 
-  if (!http.begin(client, ROOMS_URL)) {
-    Serial.println("[ROOMS] HTTP initialization failed.");
+  TlsResponse result;
+  if (!tlsRequest(
+    API_HOST,
+    "GET",
+    ROOMS_PATH,
+    nullptr,
+    nullptr,
+    nullptr,
+    0,
+    headers.c_str(),
+    result
+  )) {
+    Serial.println("[ROOMS] TLS connection failed.");
     return false;
   }
 
-  http.setTimeout(15000);
-
-  http.addHeader("X-Device-Token", DEVICE_TOKEN);
-  http.addHeader("ngrok-skip-browser-warning", "1");
-
-  int status = http.GET();
-
+  int status = result.status;
   if (status != 200) {
     Serial.printf("[ROOMS] HTTP error: %d\n", status);
-
-    if (status > 0) {
-      Serial.println(http.getString());
-    }
-
-    http.end();
+    Serial.println(result.body);
     return false;
   }
 
-  String response = http.getString();
-  http.end();
+  String response = result.body;
 
   DynamicJsonDocument doc(16384);
 
@@ -312,9 +310,6 @@ bool uploadPhoto(camera_fb_t* fb, Room& room) {
     return false;
   }
 
-  WiFiClient client;
-  HTTPClient http;
-
   const String boundary =
     "----XIAOESP32CameraBoundary";
 
@@ -339,74 +334,47 @@ bool uploadPhoto(camera_fb_t* fb, Room& room) {
   String bodyEnd =
     "\r\n--" + boundary + "--\r\n";
 
-  size_t totalLength =
-    bodyStart.length() +
-    fb->len +
-    bodyEnd.length();
-
-  uint8_t* body = (uint8_t*)malloc(totalLength);
-
-  if (!body) {
-    Serial.println("[API] Memory allocation failed.");
-    return false;
-  }
-
-  size_t offset = 0;
-
-  memcpy(
-    body + offset,
-    bodyStart.c_str(),
-    bodyStart.length()
-  );
-
-  offset += bodyStart.length();
-
-  memcpy(
-    body + offset,
-    fb->buf,
-    fb->len
-  );
-
-  offset += fb->len;
-
-  memcpy(
-    body + offset,
-    bodyEnd.c_str(),
-    bodyEnd.length()
-  );
-
   Serial.println("\n[API] Uploading photo...");
   Serial.printf("[API] Room: %s - %s\n",
     room.building.c_str(),
     room.roomNumber.c_str()
   );
 
-  bool started = http.begin(client, CAMERA_URL);
+  const uint8_t *parts[] = {
+    reinterpret_cast<const uint8_t *>(bodyStart.c_str()),
+    fb->buf,
+    reinterpret_cast<const uint8_t *>(bodyEnd.c_str())
+  };
+  const size_t partLengths[] = {
+    bodyStart.length(),
+    fb->len,
+    bodyEnd.length()
+  };
+  String contentType = "multipart/form-data; boundary=" + boundary;
+  String headers = String("X-Device-Token: ") + DEVICE_TOKEN +
+    "\r\nngrok-skip-browser-warning: 1\r\n";
 
-  if (!started) {
-    free(body);
-    return false;
-  }
-
-  http.setTimeout(20000);
-
-  http.addHeader(
-    "Content-Type",
-    "multipart/form-data; boundary=" + boundary
+  TlsResponse result;
+  bool sent = tlsRequest(
+    API_HOST,
+    "POST",
+    CAMERA_PATH,
+    contentType.c_str(),
+    parts,
+    partLengths,
+    3,
+    headers.c_str(),
+    result
   );
 
-  http.addHeader("X-Device-Token", DEVICE_TOKEN);
-  http.addHeader("ngrok-skip-browser-warning", "1");
-
-  int status = http.POST(body, totalLength);
-
+  int status = result.status;
   Serial.printf("[API] HTTP status: %d\n", status);
 
 bool success = false;
 
-if (status > 0) {
+if (sent && status > 0) {
 
-  String response = http.getString();
+  String response = result.body;
 
   Serial.println("[API] Response:");
   Serial.println(response);
@@ -423,8 +391,6 @@ if (status > 0) {
       if (!doc["success"].as<bool>() || !doc["data"].is<JsonObject>()) {
         Serial.println("[AI] API response is missing success/data fields.");
         blinkLED(3, 100);
-        http.end();
-        free(body);
         return false;
       }
 
@@ -484,14 +450,9 @@ if (status > 0) {
   }
 }
 else {
-  Serial.println(http.errorToString(status));
-
-  // API failure indication
+  Serial.println("[API] Upload failed.");
   blinkLED(5, 100);
 }
-
-  http.end();
-  free(body);
 
   return success;
 }
@@ -576,13 +537,11 @@ void setup() {
     return;
   }
 
-  if (!initializeCamera()) {
-    return;
+  if (!fetchRooms()) {
+    Serial.println("[ROOMS] Initial fetch failed. Will retry.");
   }
 
-  if (!fetchRooms()) {
-    Serial.println("[ROOMS] Initial fetch failed.");
-    Serial.println("Restart or refresh the room list.");
+  if (!initializeCamera()) {
     return;
   }
 
